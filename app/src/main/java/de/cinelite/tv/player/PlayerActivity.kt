@@ -30,6 +30,8 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import de.cinelite.core.StreamProbe
 import org.json.JSONObject
+import android.net.Uri
+import de.cinelite.core.maskSecrets
 import org.json.JSONTokener
 import android.widget.FrameLayout
 import android.widget.ProgressBar
@@ -240,7 +242,7 @@ class PlayerActivity : ComponentActivity() {
             onMainFrameError = { reason -> showError("Wiedergabe konnte nicht geladen werden ($reason).") },
             onRendererGone = ::onRendererGone
         )
-        web.webChromeClient = PlayerChromeClient(::showCustom, ::hideCustom)
+        web.webChromeClient = PlayerChromeClient(::showCustom, ::hideCustom) { lastConsoleError = it }
     }
 
     // ---- D-Pad remote control -------------------------------------------------------------
@@ -551,9 +553,15 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Last page console error (shown in the error box, so a failure is never a silent black screen). */
+    private var lastConsoleError: String? = null
+
     private fun showError(reason: String) {
         loading.visibility = View.GONE
-        errorView.text = "$reason\nOK = Erneut versuchen · Zurück = Beenden"
+        val route = currentUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }?.let { "${it.host}${it.path}" }.orEmpty()
+        val console = lastConsoleError?.let { "\nKonsole: ${maskSecrets(it).take(160)}" }.orEmpty()
+        Log.w(PLAYER_LOG, "PLAYER error: $reason | $route | ${lastConsoleError.orEmpty()}")
+        errorView.text = "PLAYER · $route\n$reason$console\nOK = Erneut versuchen · Zurück = Beenden"
         errorView.visibility = View.VISIBLE
     }
 

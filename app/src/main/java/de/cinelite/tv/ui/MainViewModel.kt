@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import android.util.Log
+import de.cinelite.core.diagnostic
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import de.cinelite.core.TmdbRepository
@@ -73,6 +75,9 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
     val results: StateFlow<List<Media>?> = _results.asStateFlow()
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
+    /** Search failure (network/HTTP/JSON) instead of a silent "no results". */
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError.asStateFlow()
     private var searchJob: Job? = null
     private var homeJob: Job? = null
 
@@ -165,7 +170,7 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
                 _home.value = when {
                     built.rows.isNotEmpty() -> built.state
                     _home.value.rows.isNotEmpty() -> _home.value.copy(loading = false)
-                    else -> HomeState(loading = false, error = "Keine Verbindung zu TMDB. Prüfe Netzwerk und API-Key.")
+                    else -> HomeState(loading = false, error = built.error?.diagnostic("CATALOG") ?: "CATALOG · keine Einträge von TMDB erhalten.")
                 }
                 built.rows
             }
@@ -176,7 +181,7 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    private class Built(val rows: List<MediaRow>, val state: HomeState)
+    private class Built(val rows: List<MediaRow>, val state: HomeState, val error: Throwable?)
 
     /** All home rows fetched in parallel from [repo] (network+cache or cache-only). */
     private suspend fun buildRows(repo: TmdbRepository): Built {
@@ -196,7 +201,11 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
                     comedy.await().getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(MediaRow("Komödien", it)) }
                     anim.await().getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(MediaRow("Animation", it)) }
                 }
-                Built(built, HomeState(loading = false, hero = t.getOrNull()?.firstOrNull { it.backdropUrl != null }, rows = built))
+                // First failure is kept (logged + shown when nothing could be loaded) instead of being dropped.
+                val error = listOf(t, pm.await(), ps.await(), action.await(), comedy.await(), anim.await())
+                    .firstNotNullOfOrNull { it.exceptionOrNull() }
+                error?.let { Log.w("CineLite", it.diagnostic("CATALOG")) }
+                Built(built, HomeState(loading = false, hero = t.getOrNull()?.firstOrNull { it.backdropUrl != null }, rows = built), error)
             }
         return rows
     }
@@ -223,7 +232,8 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
                     )
                 }
                 .onFailure {
-                    flow.value = s.copy(loading = false, error = if (s.items.isEmpty() || !more) "Laden fehlgeschlagen." else null)
+                    Log.w("CineLite", it.diagnostic("CATALOG"))
+                    flow.value = s.copy(loading = false, error = if (s.items.isEmpty() || !more) it.diagnostic("CATALOG") else null)
                 }
         }
     }
@@ -234,10 +244,11 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
         if (q.trim().length < 2) { _results.value = null; _searching.value = false; return }
         searchJob = viewModelScope.launch {
             _searching.value = true
+            _searchError.value = null
             delay(300)
             c.repo.search(q.trim())
                 .onSuccess { _results.value = it }
-                .onFailure { _results.value = emptyList() }
+                .onFailure { _results.value = emptyList(); _searchError.value = it.diagnostic("SEARCH") }
             _searching.value = false
         }
     }

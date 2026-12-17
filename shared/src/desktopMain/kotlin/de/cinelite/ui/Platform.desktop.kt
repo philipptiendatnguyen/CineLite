@@ -17,6 +17,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -139,6 +141,7 @@ object ChromiumRuntime {
     }
 
     fun shutdown() {
+        EdgeRuntime.shutdown()
         if (_state.value == State.Ready) runCatching { KCEF.disposeBlocking() }
     }
 }
@@ -152,6 +155,10 @@ actual fun PlatformEmbedPlayer(
     onKey: (PlayerKey) -> Unit,
     modifier: Modifier
 ) {
+    if (desktopOs == DesktopOs.WINDOWS) {
+        EdgePlayer(url, lockHost, controller, onMessage, onKey, modifier)
+        return
+    }
     LaunchedEffect(Unit) { ChromiumRuntime.ensureStarted() }
     val state by ChromiumRuntime.state.collectAsState()
     when (val s = state) {
@@ -205,6 +212,8 @@ private fun ChromiumView(
     val latestMessage by rememberUpdatedState(onMessage)
     val latestKey by rememberUpdatedState(onKey)
     val bridge = remember { PlayerJs.bridge(PlayerJs.SEND_CEF) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val latestProblem by rememberUpdatedState<(String?) -> Unit> { problem = it }
 
     val session = remember(lockHost) {
         val client = KCEF.newClientBlocking()
@@ -230,7 +239,13 @@ private fun ChromiumView(
             }
             override fun onLoadError(
                 browser: CefBrowser?, frame: CefFrame?, errorCode: CefLoadHandler.ErrorCode?, errorText: String?, failedUrl: String?
-            ) = Unit
+            ) {
+                if (frame?.isMain != true || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED) return
+                val where = runCatching { URI(failedUrl).let { "${it.host}${it.path}" } }.getOrDefault(failedUrl.orEmpty())
+                val msg = "PLAYER · $where · ${errorText ?: errorCode}"
+                System.err.println("CineLite $msg")
+                SwingUtilities.invokeLater { latestProblem(msg) }
+            }
         })
         client.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {
             // Popup shield: no secondary windows at all.
@@ -293,10 +308,14 @@ private fun ChromiumView(
         }
     }
     LaunchedEffect(url) {
+        problem = null
         if (session.loadedUrl != url) {
             session.loadedUrl = url
             session.browser.loadURL(url)
         }
     }
-    SwingPanel(factory = { session.browser.uiComponent }, modifier = modifier)
+    Column(modifier) {
+        problem?.let { PlayerDiagnostic(it, url) }
+        SwingPanel(factory = { session.browser.uiComponent }, modifier = Modifier.fillMaxWidth().weight(1f))
+    }
 }

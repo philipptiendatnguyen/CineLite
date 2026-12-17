@@ -17,6 +17,9 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
+# Readable exception names in on-screen diagnostics (CATALOG/DETAILS/SEARCH boxes).
+-keepnames class * extends java.lang.Throwable
+
 # WebView JS bridge
 -keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
 

@@ -1,5 +1,6 @@
 package de.cinelite.ui
 
+import de.cinelite.core.diagnostic
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -93,7 +94,7 @@ class HomeModel(private val core: CineCore, private val scope: CoroutineScope) {
             }.filter { it.items.isNotEmpty() }
             rows = list
             hero = t.getOrNull().orEmpty().filter { it.backdropPath != null }.take(6)
-            error = if (list.isEmpty()) t.exceptionOrNull()?.message ?: "Keine Inhalte geladen." else null
+            error = if (list.isEmpty()) t.exceptionOrNull()?.diagnostic("CATALOG") ?: "CATALOG · keine Einträge von TMDB erhalten." else null
             loading = false
         }
     }
@@ -205,7 +206,9 @@ class DetailModel(private val core: CineCore, private val scope: CoroutineScope,
         seasonJob?.cancel()
         episodesLoading = true
         seasonJob = scope.launch {
-            episodes = core.repo.season(media.id, n).getOrNull()?.episodes.orEmpty()
+            val r = core.repo.season(media.id, n)
+            episodes = r.getOrNull()?.episodes.orEmpty()
+            r.exceptionOrNull()?.let { error = it.diagnostic("DETAILS") }
             episodesLoading = false
         }
     }

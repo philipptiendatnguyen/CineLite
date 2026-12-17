@@ -10,7 +10,11 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
+
+/** A failed TMDB call: [path] is the API path (never the key), [cause] the HTTP/network/JSON error. */
+class TmdbCallException(val path: String, cause: Throwable) : Exception(cause.message, cause)
 
 class TmdbException(val code: Int) : Exception(
     when (code) {
@@ -84,8 +88,16 @@ class TmdbRepository(
         }
     }
 
-    private suspend fun page(path: String, vararg p: Pair<String, String?>): PageDto =
-        LenientJson.decodeFromString(PageDto.serializer(), raw(path, p.toList()))
+    /** GET + decode; any failure is tagged with its API path so the UI can show where it broke. */
+    private suspend fun <T> get(path: String, params: List<Pair<String, String?>>, ser: KSerializer<T>): T = try {
+        LenientJson.decodeFromString(ser, raw(path, params))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw TmdbCallException(path, e)
+    }
+
+    private suspend fun page(path: String, vararg p: Pair<String, String?>): PageDto = get(path, p.toList(), PageDto.serializer())
 
     suspend fun clearCache() = mutex.withLock { cache.clear() }
 
@@ -115,15 +127,15 @@ class TmdbRepository(
         cached("s:$query", 120_000L) { page("search/multi", "query" to query).results.toMediaList() }
 
     suspend fun movie(id: Long): Result<MovieDetailDto> = cached("m:$id", 600_000L) {
-        LenientJson.decodeFromString(MovieDetailDto.serializer(), raw("movie/$id", emptyList()))
+        get("movie/$id", emptyList(), MovieDetailDto.serializer())
     }
 
     suspend fun tv(id: Long): Result<TvDetailDto> = cached("t:$id", 600_000L) {
-        LenientJson.decodeFromString(TvDetailDto.serializer(), raw("tv/$id", emptyList()))
+        get("tv/$id", emptyList(), TvDetailDto.serializer())
     }
 
     suspend fun season(id: Long, n: Int): Result<SeasonDetailDto> = cached("t:$id:$n", 600_000L) {
-        LenientJson.decodeFromString(SeasonDetailDto.serializer(), raw("tv/$id/season/$n", emptyList()))
+        get("tv/$id/season/$n", emptyList(), SeasonDetailDto.serializer())
     }
 
     /** Checks a candidate key against /configuration without storing it. */

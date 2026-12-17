@@ -119,3 +119,25 @@ class PlayerEventsTest {
         assertNull(PlayerEvents.parse("""{"type":"player","data":{"event":"play"}}""", 1))
     }
 }
+
+class DiagnosticsTest {
+    @Test
+    fun httpFailureShowsStagePathAndCode() {
+        val d = TmdbCallException("trending/all/week", TmdbException(401)).diagnostic("CATALOG")
+        assertEquals("CATALOG · api.themoviedb.org/3/trending/all/week · HTTP 401 – TMDB-Key ungültig (401).", d)
+    }
+
+    @Test
+    fun networkFailureNeverLeaksTheKey() {
+        val cause = IllegalStateException("Request timeout [url=https://api.themoviedb.org/3/movie/603?language=de-DE&api_key=abcdef0123456789]")
+        val d = TmdbCallException("movie/603", cause).diagnostic("DETAILS")
+        assertTrue(d.startsWith("DETAILS · api.themoviedb.org/3/movie/603 · IllegalStateException: "), d)
+        assertFalse(d.contains("abcdef0123456789"), d)
+        assertTrue(d.contains("api_key=***"), d)
+    }
+
+    @Test
+    fun masksBearerTokens() {
+        assertEquals("Authorization: Bearer ***", maskSecrets("Authorization: Bearer eyJhbGciOi.xyz"))
+    }
+}

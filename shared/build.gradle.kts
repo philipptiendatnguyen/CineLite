@@ -57,6 +57,8 @@ kotlin {
                 api(libs.ktor.okhttp)
                 api(libs.coroutines.swing)
                 api(libs.kcef)
+                // Windows player: Edge WebView2 via SWT (bundles WebView2Loader.dll); the parent POM's per-OS artifact is not resolvable.
+                implementation("org.eclipse.platform:org.eclipse.swt.win32.win32.x86_64:3.136.0") { exclude(group = "org.eclipse.platform", module = "org.eclipse.swt") }
                 implementation(libs.jna.platform)
             }
         }

@@ -21,6 +21,8 @@ object PlayerJs {
 
     const val SEND_ANDROID = "CineLiteBridge.onEvent(s)"
     const val SEND_WEBKIT = "window.webkit.messageHandlers.cinelite.postMessage(s)"
+    /** SWT BrowserFunction (Windows WebView2 player). */
+    const val SEND_SWT = "window.cineliteSend && window.cineliteSend(s)"
     const val SEND_CEF = "window.cefQuery({request: s, persistent: false, onSuccess: function(){}, onFailure: function(){}})"
 
     fun bridge(sendExpr: String): String = """

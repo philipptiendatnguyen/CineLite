@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import de.cinelite.core.diagnostic
 
 class DetailViewModel(private val c: AppContainer, val type: String, val id: Long) : ViewModel() {
 
@@ -77,7 +78,7 @@ class DetailViewModel(private val c: AppContainer, val type: String, val id: Lon
                         }
                         _state.value = State.Ready(d.toMedia(), d.overview, pills, emptyList(), false)
                     }
-                    .onFailure { _state.value = State.Error("Details konnten nicht geladen werden.") }
+                    .onFailure { _state.value = State.Error(it.diagnostic("DETAILS")) }
             } else {
                 c.repo.tv(id)
                     .onSuccess { d ->
@@ -98,7 +99,7 @@ class DetailViewModel(private val c: AppContainer, val type: String, val id: Lon
                         )
                         if (eligible) launch { _anilistId.value = c.aniList.findAnimeId(d.name) }
                     }
-                    .onFailure { _state.value = State.Error("Details konnten nicht geladen werden.") }
+                    .onFailure { _state.value = State.Error(it.diagnostic("DETAILS")) }
             }
         }
     }

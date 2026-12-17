@@ -184,6 +184,7 @@ fun SearchScreen(vm: MainViewModel, onOpen: (Media) -> Unit) {
     val q by vm.query.collectAsStateWithLifecycle()
     val results by vm.results.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
+    val searchError by vm.searchError.collectAsStateWithLifecycle()
     val fieldFr = rememberAutoFocus(FocusMemory.tag != "grid|search" && !FocusMemory.keepNavFocus)
     var resultsFocused by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -219,6 +220,7 @@ fun SearchScreen(vm: MainViewModel, onOpen: (Media) -> Unit) {
             when {
                 searching -> CenterLoading()
                 r == null -> EmptyText("Tippe mindestens 2 Zeichen, um TMDB zu durchsuchen.")
+                searchError != null -> EmptyText(searchError.orEmpty())
                 r.isEmpty() -> EmptyText("Keine Treffer für „$q“.")
                 else -> MediaGrid(r, "search", onOpen, topPadding = 8.dp, autoFocusFirst = false)
             }

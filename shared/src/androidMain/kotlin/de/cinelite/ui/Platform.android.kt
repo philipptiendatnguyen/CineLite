@@ -148,7 +148,8 @@ open class ShieldWebClient(
  */
 open class PlayerChromeClient(
     private val onShowCustom: (View, WebChromeClient.CustomViewCallback) -> Unit,
-    private val onHideCustom: () -> Unit
+    private val onHideCustom: () -> Unit,
+    private val onConsoleError: (String) -> Unit = {}
 ) : WebChromeClient() {
     override fun onShowCustomView(view: View, callback: CustomViewCallback) = onShowCustom(view, callback)
     override fun onHideCustomView() = onHideCustom()
@@ -166,6 +167,7 @@ open class PlayerChromeClient(
 
     override fun onConsoleMessage(message: ConsoleMessage): Boolean {
         Log.d(PLAYER_LOG, "console ${message.messageLevel()}: ${message.message()} (${message.sourceId()}:${message.lineNumber()})")
+        if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) onConsoleError(message.message())
         return true
     }
 }
