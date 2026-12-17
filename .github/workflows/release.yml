@@ -1,0 +1,188 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  android:
+    name: Android (phone + TV)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Version
+        run: echo "VERSION=$(./.github/version.sh)" >> "$GITHUB_ENV"
+      - name: Release signing key (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CINELITE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "CINELITE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build universal APK
+        env:
+          CINELITE_KEYSTORE_PASSWORD: ${{ secrets.CINELITE_KEYSTORE_PASSWORD }}
+          CINELITE_KEY_ALIAS: ${{ secrets.CINELITE_KEY_ALIAS }}
+          CINELITE_KEY_PASSWORD: ${{ secrets.CINELITE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:desktopTest :app:assembleRelease -Pcinelite.version="$VERSION"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/CineLite-android-universal.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: dist/*, if-no-files-found: error }
+
+  windows:
+    name: Windows x64 (MSI)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build MSI
+        shell: bash
+        run: |
+          VERSION="$(./.github/version.sh)"
+          ./gradlew :desktopApp:packageMsi -Pcinelite.version="$VERSION"
+          mkdir -p dist
+          cp desktopApp/build/compose/binaries/main/msi/*.msi dist/CineLite-windows-x64.msi
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*, if-no-files-found: error }
+
+  macos:
+    name: macOS ${{ matrix.arch }} (DMG)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build DMG
+        run: |
+          chmod +x gradlew .github/version.sh
+          VERSION="$(./.github/version.sh)"
+          ./gradlew :desktopApp:packageDmg -Pcinelite.version="$VERSION"
+          mkdir -p dist
+          cp desktopApp/build/compose/binaries/main/dmg/*.dmg "dist/CineLite-macos-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with: { name: "macos-${{ matrix.arch }}", path: dist/*, if-no-files-found: error }
+
+  ios:
+    name: iOS (IPA)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Generate Xcode project
+        run: |
+          chmod +x gradlew .github/version.sh
+          brew install xcodegen
+          VERSION="$(./.github/version.sh)"
+          sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"$VERSION\"/" iosApp/project.yml
+          cd iosApp && xcodegen generate
+      - name: Build unsigned IPA
+        run: |
+          cd iosApp
+          xcodebuild -project CineLite.xcodeproj -scheme CineLite -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p Payload ../dist
+          cp -R build/Build/Products/Release-iphoneos/CineLite.app Payload/
+          zip -qry ../dist/CineLite-ios-unsigned.ipa Payload
+      - name: Signed IPA (only if Apple signing secrets are configured)
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'ad-hoc' }}
+        run: |
+          if [ -z "$IOS_P12_BASE64" ] || [ -z "$IOS_PROFILE_BASE64" ] || [ -z "$IOS_TEAM_ID" ]; then
+            echo "Apple signing secrets not set: skipping signed export."; exit 0
+          fi
+          KC="$RUNNER_TEMP/signing.keychain-db"; KCPW="$(uuidgen)"
+          echo "$IOS_P12_BASE64" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          echo "$IOS_PROFILE_BASE64" | base64 -d > "$RUNNER_TEMP/app.mobileprovision"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          PROFILE_UUID="$(security cms -D -i "$RUNNER_TEMP/app.mobileprovision" | plutil -extract UUID raw -)"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/app.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>$IOS_EXPORT_METHOD</string>
+            <key>teamID</key><string>$IOS_TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key><dict><key>de.cinelite.ios</key><string>$PROFILE_UUID</string></dict>
+          </dict></plist>
+          EOF
+          cd iosApp
+          xcodebuild -project CineLite.xcodeproj -scheme CineLite -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/CineLite.xcarchive" \
+            DEVELOPMENT_TEAM="$IOS_TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" archive
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/CineLite.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export"
+          cp "$RUNNER_TEMP"/export/*.ipa ../dist/CineLite-ios-signed.ipa
+          security delete-keychain "$KC"
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: dist/*, if-no-files-found: error }
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, windows, macos, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: CineLite ${{ github.ref_name }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          body: |
+            CineLite ${{ github.ref_name }} for Android (phone, tablet, TV), iOS, Windows and macOS.
+
+            | Platform | File |
+            |---|---|
+            | Android phone/tablet/TV (armeabi-v7a + arm64-v8a, Android 7.0+) | `CineLite-android-universal.apk` |
+            | Windows 10/11 x64 | `CineLite-windows-x64.msi` |
+            | macOS 13+ Intel | `CineLite-macos-x64.dmg` |
+            | macOS 13+ Apple Silicon | `CineLite-macos-arm64.dmg` |
+            | iOS/iPadOS 16+ (unsigned, sideload) | `CineLite-ios-unsigned.ipa` |
+
+            Setup: enter your TMDB API key and your embed player base URL in the app. Sync (optional): Settings → Synchronisierung (private GitHub Gist or the self-hosted server in `sync-server/`).

@@ -1,0 +1,80 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.compose)
+    alias(libs.plugins.android.library)
+}
+
+kotlin {
+    androidTarget { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+    jvm("desktop") { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "Shared"
+            isStatic = true
+        }
+    }
+
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+        optIn.addAll(
+            "kotlinx.coroutines.FlowPreview",
+            "kotlinx.coroutines.ExperimentalCoroutinesApi",
+            "androidx.compose.material3.ExperimentalMaterial3Api",
+        )
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            api(compose.runtime)
+            api(compose.foundation)
+            api(compose.ui)
+            api(compose.material3)
+            implementation(libs.icons.core)
+            api(libs.coroutines.core)
+            api(libs.serialization.json)
+            api(libs.ktor.core)
+            implementation(libs.kotlinx.io)
+            api(libs.okio)
+            api(libs.coil.compose)
+            api(libs.coil.ktor)
+        }
+        androidMain.dependencies {
+            api(libs.ktor.okhttp)
+            api(libs.coroutines.android)
+            implementation(libs.security.crypto)
+            implementation(libs.activity.compose)
+            implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+        }
+        val desktopMain by getting {
+            dependencies {
+                implementation(compose.desktop.common)
+                api(libs.ktor.okhttp)
+                api(libs.coroutines.swing)
+                api(libs.kcef)
+                implementation(libs.jna.platform)
+            }
+        }
+        iosMain.dependencies {
+            api(libs.ktor.darwin)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.coroutines.test)
+            implementation(libs.ktor.mock)
+        }
+    }
+}
+
+android {
+    namespace = "de.cinelite.shared"
+    compileSdk = 36
+    defaultConfig { minSdk = 24 }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}

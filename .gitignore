@@ -1,0 +1,54 @@
+# Gradle / Kotlin
+.gradle/
+.kotlin/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+captures/
+*.hprof
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.fleet/
+.DS_Store
+Thumbs.db
+
+# Local machine config & secrets: never commit
+local.properties
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.p8
+*.mobileprovision
+*.pem
+*.key
+.env
+.env.*
+secrets*.json
+secrets.dat
+google-services.json
+GoogleService-Info.plist
+
+# Xcode / iOS
+iosApp/*.xcodeproj/
+iosApp/*.xcworkspace/
+iosApp/CineLite/Info.plist
+iosApp/build/
+xcuserdata/
+DerivedData/
+Payload/
+*.ipa
+
+# Sync server runtime data
+sync-server/data/
+__pycache__/
+*.pyc
+
+# Packaged outputs
+*.apk
+*.aab
+*.msi
+*.dmg
