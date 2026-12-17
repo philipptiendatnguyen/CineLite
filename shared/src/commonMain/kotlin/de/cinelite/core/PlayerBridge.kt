@@ -57,6 +57,30 @@ object PlayerJs {
         })()
     """.trimIndent()
 
+    /**
+     * One-shot, read-only <video> diagnostics (top document + same-origin iframes) as a JSON string:
+     * `{found, readyState, networkState, paused, ended, currentTime, error, errorMsg, src, width, iframes}`.
+     */
+    val PROBE = """
+        (function(){
+          try {
+            var v = document.querySelector('video');
+            var frames = document.querySelectorAll('iframe');
+            if (!v) {
+              for (var i = 0; i < frames.length && !v; i++) {
+                try { v = frames[i].contentDocument.querySelector('video'); } catch(e){}
+              }
+            }
+            if (!v) return JSON.stringify({found:false, iframes:frames.length});
+            var err = v.error;
+            return JSON.stringify({found:true, readyState:v.readyState, networkState:v.networkState,
+              paused:v.paused, ended:v.ended, currentTime:v.currentTime, error:(err ? err.code : 0),
+              errorMsg:((err && err.message) || ''), src:(v.currentSrc || v.src || ''),
+              width:v.videoWidth, iframes:frames.length});
+          } catch(e) { return JSON.stringify({found:false, iframes:0, exception:String(e)}); }
+        })()
+    """.trimIndent()
+
     /** Pauses every reachable <video> and notifies cross-origin players. */
     val PAUSE_ALL = """
         (function(){

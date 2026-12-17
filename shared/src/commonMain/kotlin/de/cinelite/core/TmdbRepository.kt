@@ -24,23 +24,44 @@ class TmdbException(val code: Int) : Exception(
 internal val LenientJson = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
 
 /** TMDB client with a small TTL+LRU cache so tab switches never re-hit a weak Wi-Fi link. */
-class TmdbRepository(private val http: HttpClient, private val key: () -> String?) {
+class TmdbRepository(
+    private val http: HttpClient,
+    private val key: () -> String?,
+    private val staleOnly: Boolean = false
+) {
 
     private class Entry(val at: Long, val value: Any)
     private val cache = LinkedHashMap<String, Entry>()
     private val mutex = Mutex()
 
+    /**
+     * Same API answered only from the HTTP disk cache (up to 7 days old, no network): used to paint
+     * the last known catalog instantly on cold start while the network refresh runs (stale-while-revalidate).
+     */
+    val stale: TmdbRepository by lazy { TmdbRepository(http, key, staleOnly = true) }
+
     private suspend fun raw(path: String, params: List<Pair<String, String?>>): String {
         val k = key() ?: throw IllegalStateException("Kein TMDB API-Key hinterlegt.")
-        val resp = http.get("https://api.themoviedb.org/3/$path") {
+        suspend fun fetch(cacheOnly: Boolean) = http.get("https://api.themoviedb.org/3/$path") {
             parameter("language", "de-DE")
             parameter("include_adult", "false")
             params.forEach { (n, v) -> if (v != null) parameter(n, v) }
             if (isV4Token(k)) header(HttpHeaders.Authorization, "Bearer $k") else parameter("api_key", k)
+            if (cacheOnly) header(HttpHeaders.CacheControl, "only-if-cached, max-stale=$STALE_SECONDS")
+        }
+        val resp = if (staleOnly) fetch(true) else try {
+            fetch(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Offline / timeout: fall back to the last cached answer (stale-if-error).
+            fetch(true).takeIf { it.status.isSuccess() } ?: throw e
         }
         if (!resp.status.isSuccess()) throw TmdbException(resp.status.value)
         return resp.bodyAsText()
     }
+
+    private companion object { const val STALE_SECONDS = 7 * 24 * 3600 }
 
     private suspend fun <T : Any> cached(key: String, ttl: Long = 300_000L, block: suspend () -> T): Result<T> {
         val hit = mutex.withLock { cache[key] }

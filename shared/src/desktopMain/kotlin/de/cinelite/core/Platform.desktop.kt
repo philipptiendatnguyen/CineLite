@@ -1,7 +1,13 @@
 package de.cinelite.core
 
 import com.sun.jna.platform.win32.Crypt32Util
-import io.ktor.client.engine.HttpClientEngineFactory
+import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -11,7 +17,37 @@ import java.util.concurrent.TimeUnit
 
 actual fun nowMillis(): Long = System.currentTimeMillis()
 
-actual fun httpEngine(): HttpClientEngineFactory<*> = OkHttp
+private val baseOkHttp: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
+/** API responses (TMDB sends no-cache headers) become cacheable for 5 min; stale copies serve offline/cold start. */
+private object ApiCacheInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val resp = chain.proceed(chain.request())
+        return if (resp.isSuccessful && chain.request().method == "GET")
+            resp.newBuilder().header("Cache-Control", "public, max-age=300").removeHeader("Pragma").removeHeader("Expires").build()
+        else resp
+    }
+}
+
+actual fun createHttpClient(cacheDir: String?, config: HttpClientConfig<*>.() -> Unit): HttpClient =
+    HttpClient(OkHttp) {
+        engine {
+            preconfigured = if (cacheDir == null) baseOkHttp
+            else baseOkHttp.newBuilder()
+                .cache(Cache(File(cacheDir), 20L * 1024 * 1024))
+                .addNetworkInterceptor(ApiCacheInterceptor)
+                .build()
+        }
+        config()
+    }
 
 enum class DesktopOs { WINDOWS, MAC, LINUX }
 

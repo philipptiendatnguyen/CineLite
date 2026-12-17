@@ -1,6 +1,7 @@
 package de.cinelite.core
 
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,17 +13,24 @@ import kotlinx.coroutines.flow.map
 class CineCore(dataDir: String, val secrets: SecureStore) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val http = HttpClient(httpEngine()) {
+    private val clientConfig: HttpClientConfig<*>.() -> Unit = {
         install(HttpTimeout) {
-            connectTimeoutMillis = 15_000
-            requestTimeoutMillis = 25_000
+            connectTimeoutMillis = 8_000
+            socketTimeoutMillis = 12_000
+            requestTimeoutMillis = 20_000
         }
         expectSuccess = false
     }
 
+    /** General client (images, sync, AniList, stream probe); shares the platform connection pool. */
+    val http: HttpClient = createHttpClient(null, clientConfig)
+
+    /** TMDB API client with a 20 MB HTTP disk cache: instant cold starts and offline fallback. */
+    private val apiHttp: HttpClient = createHttpClient("$dataDir/http-cache", clientConfig)
+
     val settings = DeviceSettings(dataDir)
     val library = LibraryStore(dataDir, scope)
-    val repo = TmdbRepository(http) { tmdbKey() }
+    val repo = TmdbRepository(apiHttp, key = { tmdbKey() })
     val aniList = AniListClient(http)
     val sync = SyncManager(library, settings, secrets, http, scope)
 

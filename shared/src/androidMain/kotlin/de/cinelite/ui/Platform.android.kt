@@ -15,7 +15,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.net.Uri
+import android.net.http.SslError
 import android.webkit.JavascriptInterface
+import android.webkit.SslErrorHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -97,16 +102,26 @@ open class ShieldWebClient(
             WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
         else null
 
+    // No script injection here: at this point evaluateJavascript still targets the outgoing document.
+    // The bridge is registered as a document-start script (installBridge) and re-checked on finish.
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         Log.d(PLAYER_LOG, "page started: $url")
-        view.evaluateJavascript(bridgeJs, null)
     }
 
     override fun onPageFinished(view: WebView, url: String?) {
+        if (url == null || url.startsWith("about:")) return     // teardown / blank page
         initialLoadDone = true
         Log.i(PLAYER_LOG, "page finished, resolved URL: $url")
-        view.evaluateJavascript(bridgeJs, null)
+        view.evaluateJavascript(bridgeJs, null)                  // idempotent (window.__cineBridge guard)
         onPageLoaded()
+    }
+
+    override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        // Never proceed on a broken certificate; report it when it is the provider's own host.
+        Log.w(PLAYER_LOG, "SSL error ${error.primaryError} ${error.url}")
+        handler.cancel()
+        val host = runCatching { Uri.parse(error.url).host }.getOrNull()
+        if (allowedHosts.isNotEmpty() && hostAllowed(host)) onMainFrameError("SSL-Fehler ${error.primaryError}")
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -172,7 +187,10 @@ fun WebView.applyPlayerSettings() {
         builtInZoomControls = false
         displayZoomControls = false
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        cacheMode = WebSettings.LOAD_DEFAULT
+        cacheMode = WebSettings.LOAD_DEFAULT             // keep HTTP cache + cookies across launches
+        setGeolocationEnabled(false)
+        allowFileAccess = false
+        allowContentAccess = false
         // Standard Chrome UA: strip the WebView markers ("; wv", "Version/4.0 ") that players sniff.
         userAgentString = WebSettings.getDefaultUserAgent(context)
             .replace("; wv", "")
@@ -183,6 +201,18 @@ fun WebView.applyPlayerSettings() {
     CookieManager.getInstance().apply {
         setAcceptCookie(true)
         setAcceptThirdPartyCookies(this@applyPlayerSettings, true)  // player API/CDN hosts are third-party
+    }
+}
+
+/**
+ * Registers the passive postMessage/<video> bridge: as a document-start script in every frame where the
+ * WebView supports it (so cross-origin player iframes report too), otherwise via onPageFinished only.
+ * Never touches window.postMessage; the page's own messaging is unaffected.
+ */
+fun WebView.installBridge(bridgeJs: String) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        runCatching { WebViewCompat.addDocumentStartJavaScript(this, bridgeJs, setOf("*")) }
+            .onFailure { Log.w(PLAYER_LOG, "document-start bridge unavailable: $it") }
     }
 }
 
@@ -230,6 +260,7 @@ actual fun PlatformEmbedPlayer(
                 @JavascriptInterface
                 fun onEvent(payload: String) { main.post { if (h.alive) latestMessage(payload) } }
             }, PlayerJs.ANDROID_NAME)
+            web.installBridge(PlayerJs.bridge(PlayerJs.SEND_ANDROID))
             web.webViewClient = ShieldWebClient(
                 lockHost, PlayerJs.bridge(PlayerJs.SEND_ANDROID),
                 onRendererGone = {

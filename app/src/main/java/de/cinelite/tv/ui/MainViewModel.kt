@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import de.cinelite.core.TmdbRepository
 
 /** Hero spotlight content. [runtime]: null = not fetched yet, "" = fetched, nothing to show. */
 @Immutable
@@ -81,7 +84,11 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
-        if (c.keys.get() != null) refresh() else _home.value = HomeState(loading = false)
+        // Keystore-backed key lookup stays off the main thread (no blocked first frame).
+        viewModelScope.launch {
+            val hasKey = withContext(Dispatchers.IO) { c.keys.get() != null }
+            if (hasKey) refresh() else _home.value = HomeState(loading = false)
+        }
         viewModelScope.launch {
             spotTarget.collectLatest { s ->
                 if (s == null) return@collectLatest
@@ -147,14 +154,39 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
     fun refresh() {
         homeJob?.cancel()
         homeJob = viewModelScope.launch {
-            _home.value = _home.value.copy(loading = true, error = null)
-            val rows = coroutineScope {
-                val trends = async { c.repo.trending() }
-                val pm = async { c.repo.popularMovies(1) }
-                val ps = async { c.repo.popularSeries(1) }
-                val action = async { c.repo.discover("28|878") }
-                val comedy = async { c.repo.discover("35") }
-                val anim = async { c.repo.discover("16") }
+            // Rows already on screen stay visible while refreshing (no skeleton flash).
+            _home.value = _home.value.copy(loading = _home.value.rows.isEmpty(), error = null)
+            // Stale-while-revalidate: paint the last cached catalog (disk, no network) right away.
+            val staleJob = if (_home.value.rows.isEmpty()) launch {
+                val cached = buildRows(c.repo.stale)
+                if (cached.rows.isNotEmpty() && _home.value.rows.isEmpty()) _home.value = cached.state
+            } else null
+            val rows = buildRows(c.repo).also { staleJob?.cancel() }.let { built ->
+                _home.value = when {
+                    built.rows.isNotEmpty() -> built.state
+                    _home.value.rows.isNotEmpty() -> _home.value.copy(loading = false)
+                    else -> HomeState(loading = false, error = "Keine Verbindung zu TMDB. Prüfe Netzwerk und API-Key.")
+                }
+                built.rows
+            }
+            if (rows.isNotEmpty()) {
+                if (_movies.value.items.isEmpty()) loadMovies(false)
+                if (_series.value.items.isEmpty()) loadSeries(false)
+            }
+        }
+    }
+
+    private class Built(val rows: List<MediaRow>, val state: HomeState)
+
+    /** All home rows fetched in parallel from [repo] (network+cache or cache-only). */
+    private suspend fun buildRows(repo: TmdbRepository): Built {
+        val rows = coroutineScope {
+                val trends = async { repo.trending() }
+                val pm = async { repo.popularMovies(1) }
+                val ps = async { repo.popularSeries(1) }
+                val action = async { repo.discover("28|878") }
+                val comedy = async { repo.discover("35") }
+                val anim = async { repo.discover("16") }
                 val t = trends.await()
                 val built = buildList {
                     t.getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(MediaRow("Aktuelle Trends", it)) }
@@ -164,17 +196,9 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
                     comedy.await().getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(MediaRow("Komödien", it)) }
                     anim.await().getOrNull()?.takeIf { it.isNotEmpty() }?.let { add(MediaRow("Animation", it)) }
                 }
-                _home.value = if (built.isEmpty())
-                    HomeState(loading = false, error = "Keine Verbindung zu TMDB. Prüfe Netzwerk und API-Key.")
-                else
-                    HomeState(loading = false, hero = t.getOrNull()?.firstOrNull { it.backdropUrl != null }, rows = built)
-                built
+                Built(built, HomeState(loading = false, hero = t.getOrNull()?.firstOrNull { it.backdropUrl != null }, rows = built))
             }
-            if (rows.isNotEmpty()) {
-                if (_movies.value.items.isEmpty()) loadMovies(false)
-                if (_series.value.items.isEmpty()) loadSeries(false)
-            }
-        }
+        return rows
     }
 
     fun loadMovies(more: Boolean) = loadCatalog(_movies, more) { p -> c.repo.popularMovies(p) }
@@ -210,7 +234,7 @@ class MainViewModel(private val c: AppContainer) : ViewModel() {
         if (q.trim().length < 2) { _results.value = null; _searching.value = false; return }
         searchJob = viewModelScope.launch {
             _searching.value = true
-            delay(400)
+            delay(300)
             c.repo.search(q.trim())
                 .onSuccess { _results.value = it }
                 .onFailure { _results.value = emptyList() }

@@ -1,6 +1,7 @@
 package de.cinelite.core
 
-import io.ktor.client.engine.HttpClientEngineFactory
+import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.darwin.Darwin
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -49,7 +50,9 @@ import platform.Security.kSecValueData
 
 actual fun nowMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 
-actual fun httpEngine(): HttpClientEngineFactory<*> = Darwin
+/** NSURLSession keeps its own shared URL cache; [cacheDir] is not needed here. */
+actual fun createHttpClient(cacheDir: String?, config: HttpClientConfig<*>.() -> Unit): HttpClient =
+    HttpClient(Darwin) { config() }
 
 /** ~/Library/Application Support/CineLite inside the app sandbox. */
 fun iosDataDir(): String {

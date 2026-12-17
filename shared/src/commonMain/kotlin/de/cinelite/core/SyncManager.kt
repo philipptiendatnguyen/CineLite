@@ -31,11 +31,13 @@ class SyncManager(
     private val scope: CoroutineScope
 ) {
     private val mutex = Mutex()
-    private val _status = MutableStateFlow<SyncStatus>(if (configured()) SyncStatus.Idle else SyncStatus.Off)
+    // Initial state resolved off the main thread: configured() may read the Keystore-backed secret store.
+    private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Off)
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
     private var lastAuto = 0L
 
     init {
+        scope.launch { if (configured()) _status.compareAndSet(SyncStatus.Off, SyncStatus.Idle) }
         scope.launch {
             library.localEdits.debounce(DEBOUNCE_MS).collect { if (configured()) syncNow() }
         }

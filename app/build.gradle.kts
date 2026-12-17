@@ -90,4 +90,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.navigation:navigation-compose:2.9.5")
     implementation("androidx.core:core-ktx:1.17.0")
+    // Native fast path for direct .m3u8/.mp4 streams (progressive + HLS only, keeps the APK small).
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
 }

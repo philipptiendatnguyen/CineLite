@@ -1,11 +1,15 @@
 package de.cinelite.core
 
-import io.ktor.client.engine.HttpClientEngineFactory
+import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 
 expect fun nowMillis(): Long
 
-/** Platform HTTP engine: OkHttp (Android, desktop) or NSURLSession (iOS). */
-expect fun httpEngine(): HttpClientEngineFactory<*>
+/**
+ * Platform HTTP client: OkHttp (Android, desktop; one shared connection pool, HTTP/2, 8 s connect /
+ * 12 s read) or NSURLSession (iOS). [cacheDir] != null adds a 20 MB HTTP disk cache for API calls.
+ */
+expect fun createHttpClient(cacheDir: String?, config: HttpClientConfig<*>.() -> Unit): HttpClient
 
 /** Secret storage backed by Android Keystore, Apple Keychain or Windows DPAPI / macOS Keychain. */
 interface SecureStore {

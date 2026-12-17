@@ -17,7 +17,20 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
+import android.view.SurfaceView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import de.cinelite.core.StreamProbe
+import org.json.JSONObject
+import org.json.JSONTokener
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -37,6 +50,7 @@ import de.cinelite.ui.PLAYER_LOG
 import de.cinelite.ui.PlayerChromeClient
 import de.cinelite.ui.ShieldWebClient
 import de.cinelite.ui.tapCenter
+import de.cinelite.ui.installBridge
 import de.cinelite.ui.applyPlayerSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,7 +127,7 @@ class PlayerActivity : ComponentActivity() {
             errorView.visibility = View.VISIBLE
         } else {
             currentUrl = u
-            web.loadUrl(u)
+            openRoute(u)
         }
         io.launch {
             session.loadEpisodeCounts()
@@ -126,7 +140,39 @@ class PlayerActivity : ComponentActivity() {
         hud.hasNext = session.nextEpisode() != null
     }
 
+    /**
+     * Opens the canonical route. Direct streams (by extension, or detected by a parallel header probe
+     * of the route) go to Media3; everything else plays as the WebView's top-level document.
+     */
+    private fun openRoute(u: String) {
+        if (StreamProbe.looksLikeStream(u)) { startNative(u); return }
+        Log.i(PLAYER_LOG, "open route: $u")
+        web.loadUrl(u)
+        io.launch {
+            val stream = StreamProbe.resolve(container.core.http, u) ?: return@launch
+            main.post { if (!isDestroyed && exo == null && currentUrl == u) startNative(stream) }
+        }
+    }
+
+    /** Restarts the player activity on the current episode/position (fresh WebView or native player). */
+    private fun restartPlayer() {
+        session.persist()
+        val t = session.target
+        startActivity(
+            newIntent(
+                this, t.media.type, t.media.id, t.media.title, t.media.posterPath, t.media.backdropPath,
+                session.season, session.episode, session.position, t.anilistId
+            ).putExtra(EXTRA_RESTARTS, intent.getIntExtra(EXTRA_RESTARTS, 0) + 1)
+        )
+        finish()
+    }
+
     private fun playNext() {
+        if (exo != null) {
+            // Native mode: the next route must be resolved again (it may be HTML) -> fresh player.
+            if (session.advance() != null) restartPlayer()
+            return
+        }
         if (!webAlive) return
         val u = session.advance() ?: return
         hud.reset()
@@ -136,7 +182,9 @@ class PlayerActivity : ComponentActivity() {
         currentUrl = u
         errorView.visibility = View.GONE
         loading.visibility = View.VISIBLE
-        web.loadUrl(u)
+        resetPlaybackTracking()
+        web.stopLoading()
+        openRoute(u)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
@@ -184,6 +232,7 @@ class PlayerActivity : ComponentActivity() {
         // layer would cost a full-screen RGBA buffer on a 1–2 GB device.
         web.applyPlayerSettings()
         web.addJavascriptInterface(ProgressBridge(), PlayerJs.ANDROID_NAME)
+        web.installBridge(PlayerJs.bridge(PlayerJs.SEND_ANDROID))
         web.webViewClient = ShieldWebClient(
             lockHost = session.lockHost(),
             bridgeJs = PlayerJs.bridge(PlayerJs.SEND_ANDROID),
@@ -261,7 +310,10 @@ class PlayerActivity : ComponentActivity() {
 
     /** [label] != null shows a toast while the HUD is hidden; toggles flip the HUD state optimistically. */
     private fun command(cmd: String, delta: Int, label: String?) {
-        if (errorView.visibility == View.VISIBLE || !webAlive) return
+        if (errorView.visibility == View.VISIBLE) return
+        exo?.let { p -> nativeCommand(p, cmd, delta, label); return }
+        if (!webAlive) return
+        if (cmd == "pause" || cmd == "toggle") userPausedAt = SystemClock.uptimeMillis()
         if (cmd == "toggle" || cmd == "play") {
             // Starting needs real user activation (a scripted play() can be refused by the page):
             // forward a genuine tap; only pausing a running video goes through script.
@@ -291,11 +343,11 @@ class PlayerActivity : ComponentActivity() {
     /** Universal cross-origin fallback: center tap toggles, double-tap on the sides seeks ±10 s. */
     private fun fallbackGesture(seek: Int) {
         val x = when {
-            seek > 0 -> web.width * 0.85f
-            seek < 0 -> web.width * 0.15f
-            else -> web.width * 0.5f
+            seek > 0 -> touchTarget().width * 0.85f
+            seek < 0 -> touchTarget().width * 0.15f
+            else -> touchTarget().width * 0.5f
         }
-        val y = web.height * 0.5f
+        val y = touchTarget().height * 0.5f
         if (seek == 0) tap(x, y) else { tap(x, y); main.postDelayed({ if (webAlive) tap(x, y) }, 140) }
     }
 
@@ -304,46 +356,199 @@ class PlayerActivity : ComponentActivity() {
         listOf(MotionEvent.ACTION_DOWN to t, MotionEvent.ACTION_UP to t + 60).forEach { (action, time) ->
             val ev = MotionEvent.obtain(t, time, action, x, y, 0)
             ev.source = InputDevice.SOURCE_TOUCHSCREEN
-            web.dispatchTouchEvent(ev)
+            touchTarget().dispatchTouchEvent(ev)
             ev.recycle()
         }
     }
 
-    /** Focus + genuine centre tap on the WebView: starts players waiting for user activation, with sound. */
+    /** In HTML5 fullscreen the WebView is hidden: input must go to the fullscreen view instead. */
+    private fun touchTarget(): View = customView ?: web
+
+    /** Focus + genuine centre tap on the player: starts videos waiting for user activation, with sound. */
     private fun activatePlayback() {
         if (!webAlive) return
-        web.requestFocus()
-        web.tapCenter()
+        val target = touchTarget()
+        target.requestFocus()
+        target.tapCenter()
         hud.markPaused(false)
     }
 
+    /** Retry: stop whatever is loading and re-open the canonical route (never reload() an error page). */
     private fun reload() {
         val u = currentUrl ?: return
-        if (!webAlive) return
         errorView.visibility = View.GONE
+        exo?.let { p ->
+            Log.i(PLAYER_LOG, "retry (native)")
+            loading.visibility = View.VISIBLE
+            p.prepare(); p.play()
+            return
+        }
+        if (!webAlive) { restartPlayer(); return }
         loading.visibility = View.VISIBLE
         Log.i(PLAYER_LOG, "retry: $u")
-        web.loadUrl(u)
+        resetPlaybackTracking()
+        web.stopLoading()
+        openRoute(u)
     }
 
-    // ---- No-response watchdog -------------------------------------------------------------
+    // ---- Playback probe (12 s) ------------------------------------------------------------
 
     private var pageLoadedAt = 0L
     private var lastEventAt = 0L
+    private var lastBridgePaused: Boolean? = null
+    private var userPausedAt = 0L
     private var activationHintShown = false
 
-    /** If the embed never reports PLAYER_EVENT / MEDIA_DATA / a <video> after loading, offer a retry. */
+    private fun resetPlaybackTracking() {
+        pageLoadedAt = 0L
+        lastBridgePaused = null
+        activationHintShown = false
+    }
+
+    /**
+     * [PROBE_MS] after the page loaded, read the <video> state (non-destructively). Paused/not started ->
+     * one automatic activation tap, re-checked after [REPROBE_MS]. Still not playing -> exact state on screen.
+     */
     private fun armWatchdog() {
         val loadedAt = SystemClock.uptimeMillis()
         pageLoadedAt = loadedAt
-        main.postDelayed({
-            if (webAlive && !isDestroyed && pageLoadedAt == loadedAt && lastEventAt < loadedAt &&
-                errorView.visibility != View.VISIBLE
-            ) {
-                Log.w(PLAYER_LOG, "no PLAYER_EVENT within ${WATCHDOG_MS / 1000}s of load: ${web.url}")
-                showError("Der Player antwortet nicht.")
+        main.postDelayed({ probe(loadedAt, activated = false) }, PROBE_MS)
+    }
+
+    private fun probe(loadedAt: Long, activated: Boolean) {
+        if (!webAlive || isDestroyed || pageLoadedAt != loadedAt || errorView.visibility == View.VISIBLE) return
+        web.evaluateJavascript(PlayerJs.PROBE) { raw ->
+            if (!webAlive || isDestroyed || pageLoadedAt != loadedAt) return@evaluateJavascript
+            val p = parseProbe(raw)
+            val userPaused = userPausedAt > loadedAt
+            val eventsSeen = lastEventAt >= loadedAt
+            Log.i(PLAYER_LOG, "probe(activated=$activated) $p events=$eventsSeen url=${web.url}")
+            when {
+                p == null -> Unit
+                p.optBoolean("found") && p.optInt("error") > 0 -> showError(
+                    "Videofehler ${p.optInt("error")} (${mediaErrorName(p.optInt("error"))}) ${p.optString("errorMsg")}\n" +
+                        p.optString("src").take(120)
+                )
+                p.optBoolean("found") && !p.optBoolean("paused") && p.optDouble("currentTime", 0.0) > 0.0 -> Unit // playing
+                userPaused -> Unit
+                p.optBoolean("found") && p.optBoolean("ended") -> Unit
+                // Cross-origin player that reports through the bridge and is running.
+                !p.optBoolean("found") && eventsSeen && lastBridgePaused == false -> Unit
+                !activated -> {
+                    activatePlayback()
+                    main.postDelayed({ probe(loadedAt, activated = true) }, REPROBE_MS)
+                }
+                p.optBoolean("found") -> showError(
+                    "Video startet nicht (readyState=${p.optInt("readyState")}, networkState=${p.optInt("networkState")}, " +
+                        "paused=${p.optBoolean("paused")}, ${p.optInt("width")}px)\n" + p.optString("src").take(120)
+                )
+                p.optInt("iframes") > 0 ->
+                    // Cross-origin iframe without a readable <video>: report, but do not cover the player.
+                    hud.showToast(if (eventsSeen) "OK drücken zum Abspielen" else "Player-Status unbekannt – OK drücken")
+                else -> showError("Kein Video auf der Seite gefunden.\n${web.url.orEmpty().take(120)}")
             }
-        }, WATCHDOG_MS)
+        }
+    }
+
+    private fun parseProbe(raw: String?): JSONObject? = runCatching {
+        val s = JSONTokener(raw ?: return null).nextValue() as? String ?: return null
+        JSONObject(s)
+    }.getOrNull()
+
+    private fun mediaErrorName(code: Int) = when (code) {
+        1 -> "ABORTED"; 2 -> "NETWORK"; 3 -> "DECODE"; 4 -> "SRC_NOT_SUPPORTED"; else -> "UNKNOWN"
+    }
+
+    // ---- Native fast path (Media3) --------------------------------------------------------
+
+    private var exo: ExoPlayer? = null
+
+    /** Direct .m3u8/.mp4 stream: ExoPlayer on a SurfaceView, WebView released to free its renderer RAM. */
+    private fun startNative(stream: String) {
+        if (exo != null) return
+        Log.i(PLAYER_LOG, "direct stream -> Media3: $stream")
+        releaseWeb()
+        val surface = SurfaceView(this)
+        root.addView(surface, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val http = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent(WebSettings.getDefaultUserAgent(this).replace("; wv", ""))
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(http))
+            .build()
+        exo = player
+        player.setVideoSurfaceView(surface)
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e(PLAYER_LOG, "Media3 error ${error.errorCodeName}", error)
+                showError("Stream-Fehler ${error.errorCodeName}\n${stream.take(120)}")
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) loading.visibility = View.GONE
+                hud.markPaused(!isPlaying && !player.playWhenReady)
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                when (state) {
+                    Player.STATE_READY -> loading.visibility = View.GONE
+                    Player.STATE_BUFFERING -> if (!player.isPlaying) loading.visibility = View.VISIBLE
+                    Player.STATE_ENDED -> if (session.target.isEpisodic) scheduleAutoNext()
+                }
+            }
+        })
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime, decoderName: String,
+                initializedTimestampMs: Long, initializationDurationMs: Long
+            ) {
+                val sw = decoderName.startsWith("c2.android.") || decoderName.startsWith("OMX.google.")
+                Log.i(PLAYER_LOG, "video decoder: $decoderName (${if (sw) "software" else "hardware"}, ${initializationDurationMs} ms)")
+            }
+            override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
+                Log.e(PLAYER_LOG, "video codec error", videoCodecError)
+            }
+        })
+        player.setMediaItem(MediaItem.fromUri(stream), session.position * 1000L)
+        player.prepare()
+        player.playWhenReady = true
+        main.post(nativeTicker)
+    }
+
+    /** Feeds native progress through the same session/HUD path as the web bridge (1 s cadence). */
+    private val nativeTicker = object : Runnable {
+        override fun run() {
+            val p = exo ?: return
+            val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it / 1000.0 } ?: -1.0
+            val event = if (p.isPlaying || p.playWhenReady) "timeupdate" else "pause"
+            onBridgePayload("""{"type":"player","data":{"event":"$event","currentTime":${p.currentPosition / 1000.0},"duration":$dur}}""")
+            main.postDelayed(this, 1_000)
+        }
+    }
+
+    private fun nativeCommand(p: ExoPlayer, cmd: String, delta: Int, label: String?) {
+        when (cmd) {
+            "seek" -> { hud.nudge(delta); p.seekTo((p.currentPosition + delta * 1000L).coerceAtLeast(0L)) }
+            "play" -> p.play()
+            "pause" -> p.pause()
+            else -> if (p.playWhenReady) p.pause() else p.play()
+        }
+        hud.markPaused(!p.playWhenReady)
+        if (!hud.visible) hud.showToast(label ?: if (p.playWhenReady) "Play" else "Pause")
+    }
+
+    private fun releaseWeb() {
+        if (!webAlive) return
+        webAlive = false
+        web.apply {
+            stopLoading()
+            removeJavascriptInterface(PlayerJs.ANDROID_NAME)
+            (parent as? ViewGroup)?.removeView(this)
+            loadUrl("about:blank")
+            clearHistory()
+            removeAllViews()
+            destroy()
+        }
     }
 
     private fun showError(reason: String) {
@@ -388,13 +593,18 @@ class PlayerActivity : ComponentActivity() {
 
     inner class ProgressBridge {
         @JavascriptInterface
-        fun onEvent(payload: String) {
+        fun onEvent(payload: String) = onBridgePayload(payload)
+    }
+
+    /** Any thread: web bridge (all frames) and native ticker share session + HUD updates. */
+    private fun onBridgePayload(payload: String) {
             val u = session.onBridgeMessage(payload) ?: return
             val pos = session.position
             val dur = session.duration
             main.post {
                 if (isDestroyed) return@post
                 lastEventAt = SystemClock.uptimeMillis()
+                lastBridgePaused = u.paused
                 // Paused at 0 s: the player waits for user activation -> hint once.
                 if (u.paused == true && u.currentTime < 1.0 && !activationHintShown && !hud.visible) {
                     activationHintShown = true
@@ -404,7 +614,6 @@ class PlayerActivity : ComponentActivity() {
                 if (hud.label != session.label) refreshHudMeta()
                 if (u.event == "ended" && session.target.isEpisodic) scheduleAutoNext()
             }
-        }
     }
 
     /** Fallback when the embed does not advance by itself within 4 s after an episode ended. */
@@ -415,7 +624,7 @@ class PlayerActivity : ComponentActivity() {
         endedAt = now
         val before = session.season to session.episode
         main.postDelayed({
-            if (webAlive && !isDestroyed && session.season to session.episode == before) playNext()
+            if ((webAlive || exo != null) && !isDestroyed && session.season to session.episode == before) playNext()
         }, 4_000)
     }
 
@@ -427,30 +636,35 @@ class PlayerActivity : ComponentActivity() {
         immersive()
     }
 
+    // onPause only persists: projector overlays (input/keystone/volume panels), permission prompts and
+    // fullscreen transitions pause the activity briefly and must never stop the video.
     override fun onPause() {
         session.persist()
-        if (webAlive) {
-            web.evaluateJavascript(PlayerJs.PAUSE_ALL, null)
-            web.onPause()
-            web.pauseTimers()
-        }
         super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
         container.core.library.flush()
-        // HOME / input switch / standby: release the decoder and WebView renderer immediately.
-        if (!isChangingConfigurations && !isFinishing) finish()
+        if (isChangingConfigurations) return
+        // Really left (HOME / input switch / standby): stop media, then release decoder + renderer.
+        exo?.pause()
+        if (webAlive) {
+            web.evaluateJavascript(PlayerJs.PAUSE_ALL, null)
+            web.onPause()
+            web.pauseTimers()
+        }
+        if (!isFinishing) finish()
     }
 
+    /** Low-memory renderer kill: drop the dead WebView (else the process dies) and restart once. */
     private fun onRendererGone() {
-        // Low-memory kill of the WebView renderer: destroy it, otherwise the app process crashes.
         session.persist()
         webAlive = false
         (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()
-        finish()
+        if (intent.getIntExtra(EXTRA_RESTARTS, 0) < 1) restartPlayer()
+        else showError("Der Web-Player wurde vom System beendet (zu wenig Speicher).")
     }
 
     override fun onDestroy() {
@@ -458,18 +672,8 @@ class PlayerActivity : ComponentActivity() {
         io.cancel()
         runCatching { customCb?.onCustomViewHidden() }
         full.removeAllViews()
-        if (webAlive) {
-            webAlive = false
-            web.apply {
-                stopLoading()
-                removeJavascriptInterface(PlayerJs.ANDROID_NAME)
-                (parent as? ViewGroup)?.removeView(this)
-                loadUrl("about:blank")
-                clearHistory()
-                removeAllViews()
-                destroy()
-            }
-        }
+        exo?.let { it.release(); exo = null }
+        releaseWeb()
         super.onDestroy()
     }
 
@@ -483,7 +687,9 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_EPISODE = "episode"
         private const val EXTRA_START = "start"
         private const val EXTRA_ANILIST = "anilist"
-        private const val WATCHDOG_MS = 30_000L
+        private const val EXTRA_RESTARTS = "restarts"
+        private const val PROBE_MS = 12_000L
+        private const val REPROBE_MS = 4_000L
 
         fun newIntent(
             ctx: Context, type: String, tmdbId: Long, title: String,

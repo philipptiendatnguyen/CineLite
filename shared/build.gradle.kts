@@ -47,6 +47,7 @@ kotlin {
             api(libs.ktor.okhttp)
             api(libs.coroutines.android)
             implementation(libs.security.crypto)
+            implementation("androidx.webkit:webkit:1.14.0")
             implementation(libs.activity.compose)
             implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
         }

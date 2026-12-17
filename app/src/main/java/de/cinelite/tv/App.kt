@@ -26,7 +26,13 @@ class App : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(this)
+        val secure = AndroidSecureStore(this)
+        container = AppContainer(this, secure)
+        // Keystore/Tink, legacy import and the first sync check stay off the main thread.
+        container.core.scope.launch(Dispatchers.IO) {
+            secure.warmUp()
+            container.importLegacyDatabase()
+        }
         container.core.scope.launch(Dispatchers.Main) {
             container.core.accentFlow.collect { Palette.accentState.value = accentColor(it) }
         }
@@ -41,8 +47,8 @@ class App : Application(), SingletonImageLoader.Factory {
 }
 
 /** Android TV-side facade over the shared [CineCore] (same API surface the TV screens were built on). */
-class AppContainer(private val app: App) {
-    val core = CineCore(app.filesDir.absolutePath, AndroidSecureStore(app))
+class AppContainer(private val app: App, secure: AndroidSecureStore) {
+    val core = CineCore(app.filesDir.absolutePath, secure)
     val repo get() = core.repo
     val aniList get() = core.aniList
     val library get() = core.library
@@ -53,10 +59,8 @@ class AppContainer(private val app: App) {
     suspend fun validateKey(raw: String): Boolean = core.validateKey(raw)
     fun onKeyChanged() { core.scope.launch { core.repo.clearCache() } }
 
-    init { importLegacyDatabase() }
-
-    /** One-time import of the pre-sync Room database (cinelite.db) into the synced library. */
-    private fun importLegacyDatabase() {
+    /** One-time import of the pre-sync Room database (cinelite.db) into the synced library (background thread). */
+    fun importLegacyDatabase() {
         if (core.settings.value.legacyImported) return
         val file = app.getDatabasePath("cinelite.db")
         if (file.exists()) runCatching {
