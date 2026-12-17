@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -20,10 +21,10 @@ jobs:
     name: Android (phone + TV)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Version
         run: echo "VERSION=$(./.github/version.sh)" >> "$GITHUB_ENV"
       - name: Release signing key (optional)
@@ -51,10 +52,10 @@ jobs:
     name: Windows x64 (MSI)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Build MSI
         shell: bash
         run: |
@@ -77,10 +78,10 @@ jobs:
             runner: macos-latest
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Build DMG
         run: |
           chmod +x gradlew .github/version.sh
@@ -95,10 +96,10 @@ jobs:
     name: iOS (IPA)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Generate Xcode project
         run: |
           chmod +x gradlew .github/version.sh
@@ -106,12 +107,21 @@ jobs:
           VERSION="$(./.github/version.sh)"
           sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"$VERSION\"/" iosApp/project.yml
           cd iosApp && xcodegen generate
+      - name: Compile shared framework (iOS)
+        run: |
+          set -o pipefail
+          ./gradlew :shared:linkReleaseFrameworkIosArm64 2>&1 | tee "$RUNNER_TEMP/kotlin-ios.log" || {
+            msg=$(grep -E '^e: |error:|What went wrong' -A2 "$RUNNER_TEMP/kotlin-ios.log" | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Kotlin/Native iOS build failed::$msg"; exit 1; }
       - name: Build unsigned IPA
         run: |
+          set -o pipefail
           cd iosApp
           xcodebuild -project CineLite.xcodeproj -scheme CineLite -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$RUNNER_TEMP/xcode.log" || {
+            msg=$(grep -E 'error:|^e: |BUILD FAILED|What went wrong' -A2 "$RUNNER_TEMP/xcode.log" | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=xcodebuild failed::$msg"; exit 1; }
           mkdir -p Payload ../dist
           cp -R build/Build/Products/Release-iphoneos/CineLite.app Payload/
           zip -qry ../dist/CineLite-ios-unsigned.ipa Payload

@@ -2,6 +2,7 @@ package de.cinelite.core
 
 import io.ktor.client.engine.HttpClientEngineFactory
 import io.ktor.client.engine.darwin.Darwin
+import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -84,7 +85,7 @@ class KeychainStore(private val service: String = "de.cinelite.app") : SecureSto
             val ref: CFTypeRef = out.value ?: return@memScoped null
             val data: CFDataRef = ref.reinterpret()
             val len = CFDataGetLength(data).toInt()
-            val bytes = CFDataGetBytePtr(data)?.readBytes(len)
+            val bytes = CFDataGetBytePtr(data)?.reinterpret<ByteVar>()?.readBytes(len)
             CFRelease(ref)
             bytes?.decodeToString()?.takeIf { it.isNotBlank() }
         }

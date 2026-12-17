@@ -62,8 +62,8 @@ private class ShieldDelegate(private val lockHost: String?) : NSObject(), WKNavi
             frame == null -> false // window.open / target=_blank: popups are never allowed
             scheme == "about" || scheme == "blob" || scheme == "data" -> true
             scheme != "http" && scheme != "https" -> false
-            AdShield.urlBlocked(url.host, url.path) -> false
-            frame.mainFrame && !Embed.hostAllowed(url.host, lockHost) -> false
+            AdShield.urlBlocked(url?.host, url?.path) -> false
+            frame.mainFrame && !Embed.hostAllowed(url?.host, lockHost) -> false
             else -> true
         }
         decisionHandler(if (allow) WKNavigationActionPolicy.WKNavigationActionPolicyAllow else WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
