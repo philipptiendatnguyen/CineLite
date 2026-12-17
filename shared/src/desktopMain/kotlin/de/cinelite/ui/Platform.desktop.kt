@@ -104,6 +104,9 @@ object ChromiumRuntime {
                 KCEF.init(
                     builder = {
                         installDir(File(base, "chromium"))
+                        // Fresh CEF profiles have no media-engagement score, so Chromium's default
+                        // policy blocks unmuted autoplay and embeds sit paused waiting for a click.
+                        addArgs("--autoplay-policy=no-user-gesture-required")
                         progress {
                             onLocating { _state.value = State.Preparing }
                             onDownloading { _state.value = State.Downloading(it.coerceIn(0f, 100f)) }
@@ -240,7 +243,8 @@ private fun ChromiumView(
                 val scheme = uri.scheme?.lowercase()
                 if (scheme != "http" && scheme != "https") return scheme != "about" && scheme != "data" && scheme != "blob"
                 if (AdShield.urlBlocked(uri.host, uri.path)) return true
-                return frame?.isMain == true && !Embed.hostAllowed(uri.host, lockHost)
+                // Server redirects of the provider (e.g. www -> mirror) are allowed; user jumps are not.
+                return frame?.isMain == true && !isRedirect && !Embed.hostAllowed(uri.host, lockHost)
             }
 
             override fun getResourceRequestHandler(

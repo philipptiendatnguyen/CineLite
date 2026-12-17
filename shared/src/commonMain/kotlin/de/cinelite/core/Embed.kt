@@ -53,7 +53,7 @@ object Embed {
     }
 
     fun url(base: String, t: PlayTarget, o: EmbedOptions): String {
-        val b = URLBuilder(base)
+        val b = URLBuilder(normalizeBase(base) ?: base)   // defensive: no trailing / double slashes
         when {
             t.anilistId != null -> b.appendPathSegments("anime", "${t.anilistId}", "${t.episode}")
             t.media.type == "tv" -> b.appendPathSegments("tv", "${t.media.id}", "${t.season}", "${t.episode}")

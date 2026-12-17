@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -31,7 +33,10 @@ import de.cinelite.core.PlaybackSession
 import de.cinelite.core.PlayerJs
 import de.cinelite.tv.App
 import de.cinelite.tv.ui.CineLiteTheme
+import de.cinelite.ui.PLAYER_LOG
+import de.cinelite.ui.PlayerChromeClient
 import de.cinelite.ui.ShieldWebClient
+import de.cinelite.ui.tapCenter
 import de.cinelite.ui.applyPlayerSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -139,10 +144,10 @@ class PlayerActivity : ComponentActivity() {
     private fun buildUi() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); keepScreenOn = true }
         web = WebView(this).apply {
-            // Remote input goes to the HUD only: the page never gets focus or a pointer.
-            isFocusable = false
-            isFocusableInTouchMode = false
-            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            // Focusable so a forwarded tap can activate playback; D-Pad keys are still consumed in
+            // dispatchKeyEvent (HUD), so the page never gets a virtual-mouse pointer.
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         full = FrameLayout(this).apply {
@@ -182,14 +187,11 @@ class PlayerActivity : ComponentActivity() {
         web.webViewClient = ShieldWebClient(
             lockHost = session.lockHost(),
             bridgeJs = PlayerJs.bridge(PlayerJs.SEND_ANDROID),
-            onPageLoaded = { loading.visibility = View.GONE },
-            onMainFrameError = { loading.visibility = View.GONE; errorView.visibility = View.VISIBLE },
+            onPageLoaded = { loading.visibility = View.GONE; armWatchdog() },
+            onMainFrameError = { reason -> showError("Wiedergabe konnte nicht geladen werden ($reason).") },
             onRendererGone = ::onRendererGone
         )
-        web.webChromeClient = object : WebChromeClient() {
-            override fun onShowCustomView(view: View, callback: CustomViewCallback) { showCustom(view, callback) }
-            override fun onHideCustomView() { hideCustom() }
-        }
+        web.webChromeClient = PlayerChromeClient(::showCustom, ::hideCustom)
     }
 
     // ---- D-Pad remote control -------------------------------------------------------------
@@ -260,6 +262,21 @@ class PlayerActivity : ComponentActivity() {
     /** [label] != null shows a toast while the HUD is hidden; toggles flip the HUD state optimistically. */
     private fun command(cmd: String, delta: Int, label: String?) {
         if (errorView.visibility == View.VISIBLE || !webAlive) return
+        if (cmd == "toggle" || cmd == "play") {
+            // Starting needs real user activation (a scripted play() can be refused by the page):
+            // forward a genuine tap; only pausing a running video goes through script.
+            web.evaluateJavascript(PlayerJs.STATE) { state ->
+                if (!webAlive) return@evaluateJavascript
+                if (state?.contains("playing") == true) {
+                    if (cmd == "toggle") { hud.markPaused(true); web.evaluateJavascript(PlayerJs.control("pause", 0), null) }
+                    if (!hud.visible) hud.showToast(if (cmd == "toggle") "Pause" else "Play")
+                } else {
+                    activatePlayback()
+                    if (!hud.visible) hud.showToast("Play")
+                }
+            }
+            return
+        }
         when (cmd) {
             "seek" -> hud.nudge(delta)
             "toggle" -> hud.markPaused(!hud.paused)
@@ -284,10 +301,20 @@ class PlayerActivity : ComponentActivity() {
 
     private fun tap(x: Float, y: Float) {
         val t = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
-        web.dispatchTouchEvent(down); down.recycle()
-        val up = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, x, y, 0)
-        web.dispatchTouchEvent(up); up.recycle()
+        listOf(MotionEvent.ACTION_DOWN to t, MotionEvent.ACTION_UP to t + 60).forEach { (action, time) ->
+            val ev = MotionEvent.obtain(t, time, action, x, y, 0)
+            ev.source = InputDevice.SOURCE_TOUCHSCREEN
+            web.dispatchTouchEvent(ev)
+            ev.recycle()
+        }
+    }
+
+    /** Focus + genuine centre tap on the WebView: starts players waiting for user activation, with sound. */
+    private fun activatePlayback() {
+        if (!webAlive) return
+        web.requestFocus()
+        web.tapCenter()
+        hud.markPaused(false)
     }
 
     private fun reload() {
@@ -295,7 +322,34 @@ class PlayerActivity : ComponentActivity() {
         if (!webAlive) return
         errorView.visibility = View.GONE
         loading.visibility = View.VISIBLE
+        Log.i(PLAYER_LOG, "retry: $u")
         web.loadUrl(u)
+    }
+
+    // ---- No-response watchdog -------------------------------------------------------------
+
+    private var pageLoadedAt = 0L
+    private var lastEventAt = 0L
+    private var activationHintShown = false
+
+    /** If the embed never reports PLAYER_EVENT / MEDIA_DATA / a <video> after loading, offer a retry. */
+    private fun armWatchdog() {
+        val loadedAt = SystemClock.uptimeMillis()
+        pageLoadedAt = loadedAt
+        main.postDelayed({
+            if (webAlive && !isDestroyed && pageLoadedAt == loadedAt && lastEventAt < loadedAt &&
+                errorView.visibility != View.VISIBLE
+            ) {
+                Log.w(PLAYER_LOG, "no PLAYER_EVENT within ${WATCHDOG_MS / 1000}s of load: ${web.url}")
+                showError("Der Player antwortet nicht.")
+            }
+        }, WATCHDOG_MS)
+    }
+
+    private fun showError(reason: String) {
+        loading.visibility = View.GONE
+        errorView.text = "$reason\nOK = Erneut versuchen · Zurück = Beenden"
+        errorView.visibility = View.VISIBLE
     }
 
     // ---- HTML5 fullscreen -----------------------------------------------------------------
@@ -340,6 +394,12 @@ class PlayerActivity : ComponentActivity() {
             val dur = session.duration
             main.post {
                 if (isDestroyed) return@post
+                lastEventAt = SystemClock.uptimeMillis()
+                // Paused at 0 s: the player waits for user activation -> hint once.
+                if (u.paused == true && u.currentTime < 1.0 && !activationHintShown && !hud.visible) {
+                    activationHintShown = true
+                    hud.showToast("OK drücken zum Abspielen")
+                }
                 hud.sync(pos, dur, u.paused)
                 if (hud.label != session.label) refreshHudMeta()
                 if (u.event == "ended" && session.target.isEpisodic) scheduleAutoNext()
@@ -423,6 +483,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_EPISODE = "episode"
         private const val EXTRA_START = "start"
         private const val EXTRA_ANILIST = "anilist"
+        private const val WATCHDOG_MS = 30_000L
 
         fun newIntent(
             ctx: Context, type: String, tmdbId: Long, title: String,

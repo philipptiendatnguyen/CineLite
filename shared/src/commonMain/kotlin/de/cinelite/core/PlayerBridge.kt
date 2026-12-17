@@ -49,6 +49,14 @@ object PlayerJs {
         })();
     """.trimIndent()
 
+    /** Playback state of the first same-origin <video>: "none" | "paused" | "playing". */
+    val STATE = """
+        (function(){
+          try { var v = document.querySelector('video'); if (!v) return 'none'; return v.paused ? 'paused' : 'playing'; }
+          catch(e){ return 'none'; }
+        })()
+    """.trimIndent()
+
     /** Pauses every reachable <video> and notifies cross-origin players. */
     val PAUSE_ALL = """
         (function(){

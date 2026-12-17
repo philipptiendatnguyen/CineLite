@@ -6,10 +6,17 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
+import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -43,25 +50,46 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) = BackHandl
 /** Android uses the Application-level image loader (hardware bitmaps, cache dir), set in App.onCreate. */
 actual fun imageCacheDir(): String? = null
 
+/** Logcat tag for player diagnostics: `adb logcat -s CineLitePlayer`. */
+const val PLAYER_LOG = "CineLitePlayer"
+
 /**
- * Strict WebView shield shared by the TV player activity and the touch player: main frame locked to
- * the configured embed host, ad/tracker hosts dead-ended, popups structurally impossible.
+ * WebView client shared by the TV player activity and the touch player.
+ * - Main-frame navigation stays on the configured embed host, plus any host the provider itself
+ *   redirects to (server redirects, or script navigations without a user gesture during the initial
+ *   load). User-triggered main-frame jumps to foreign hosts (ad clicks) are cancelled.
+ * - Sub-frames and media requests are never host-locked, so cross-origin player/CDN redirects work.
+ * - Known ad/tracker hosts are dead-ended.
  */
 open class ShieldWebClient(
-    private val lockHost: String?,
+    lockHost: String?,
     private val bridgeJs: String,
     private val onPageLoaded: () -> Unit = {},
-    private val onMainFrameError: () -> Unit = {},
+    private val onMainFrameError: (String) -> Unit = {},
     private val onRendererGone: () -> Unit = {}
 ) : WebViewClient() {
+    private val allowedHosts = LinkedHashSet<String>().apply { lockHost?.let(::add) }
+    private var initialLoadDone = false
+
+    private fun hostAllowed(host: String?): Boolean =
+        allowedHosts.isEmpty() || allowedHosts.any { Embed.hostAllowed(host, it) }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val url = request.url
         val scheme = url.scheme?.lowercase(Locale.ROOT)
+        if (scheme == "about" || scheme == "blob" || scheme == "data") return false
         if (scheme != "http" && scheme != "https") return true          // intent://, market://, etc.
         if (AdShield.urlBlocked(url.host, url.path)) return true
-        if (request.isForMainFrame && !Embed.hostAllowed(url.host, lockHost)) return true
-        return false
+        if (!request.isForMainFrame) return false
+        if (hostAllowed(url.host)) return false
+        val providerRedirect = request.isRedirect || (!initialLoadDone && !request.hasGesture())
+        if (providerRedirect) {
+            url.host?.lowercase(Locale.ROOT)?.removePrefix("www.")?.let(allowedHosts::add)
+            Log.i(PLAYER_LOG, "main-frame redirect allowed -> $url")
+            return false
+        }
+        Log.i(PLAYER_LOG, "main-frame navigation blocked -> $url")
+        return true
     }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -69,25 +97,65 @@ open class ShieldWebClient(
             WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
         else null
 
-    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { view.evaluateJavascript(bridgeJs, null) }
+    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+        Log.d(PLAYER_LOG, "page started: $url")
+        view.evaluateJavascript(bridgeJs, null)
+    }
 
     override fun onPageFinished(view: WebView, url: String?) {
+        initialLoadDone = true
+        Log.i(PLAYER_LOG, "page finished, resolved URL: $url")
         view.evaluateJavascript(bridgeJs, null)
         onPageLoaded()
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-        if (request.isForMainFrame) onMainFrameError()
+        Log.w(PLAYER_LOG, "load error ${error.errorCode} '${error.description}' main=${request.isForMainFrame} ${request.url}")
+        if (request.isForMainFrame) onMainFrameError("${error.description}")
+    }
+
+    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+        Log.w(PLAYER_LOG, "HTTP ${response.statusCode} main=${request.isForMainFrame} ${request.url}")
+        if (request.isForMainFrame && response.statusCode >= 400) onMainFrameError("HTTP ${response.statusCode}")
     }
 
     @RequiresApi(26)
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        Log.e(PLAYER_LOG, "renderer gone (crash=${detail.didCrash()})")
         onRendererGone()
         return true
     }
 }
 
-/** Shared hardened WebView settings (TV + touch). */
+/**
+ * Chrome client shared by both Android players: HTML5 fullscreen, protected-media permission,
+ * popup windows dropped (the main frame is never touched), console forwarded to logcat.
+ */
+open class PlayerChromeClient(
+    private val onShowCustom: (View, WebChromeClient.CustomViewCallback) -> Unit,
+    private val onHideCustom: () -> Unit
+) : WebChromeClient() {
+    override fun onShowCustomView(view: View, callback: CustomViewCallback) = onShowCustom(view, callback)
+    override fun onHideCustomView() = onHideCustom()
+
+    override fun onPermissionRequest(request: PermissionRequest) {
+        val granted = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
+        if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+    }
+
+    /** Popups (ad tabs, popunders) are created by nobody: returning false drops them silently. */
+    override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+        Log.i(PLAYER_LOG, "popup window dropped (gesture=$isUserGesture)")
+        return false
+    }
+
+    override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+        Log.d(PLAYER_LOG, "console ${message.messageLevel()}: ${message.message()} (${message.sourceId()}:${message.lineNumber()})")
+        return true
+    }
+}
+
+/** Shared player WebView settings (TV + touch). */
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
 fun WebView.applyPlayerSettings() {
@@ -95,9 +163,9 @@ fun WebView.applyPlayerSettings() {
         javaScriptEnabled = true
         domStorageEnabled = true
         databaseEnabled = true
-        mediaPlaybackRequiresUserGesture = false
-        setSupportMultipleWindows(false)                 // popup shield: no secondary windows
-        javaScriptCanOpenWindowsAutomatically = false    // popup shield: no window.open
+        mediaPlaybackRequiresUserGesture = false         // autoplay with sound, no muted fallback
+        setSupportMultipleWindows(true)                  // window.open goes to onCreateWindow (dropped)
+        javaScriptCanOpenWindowsAutomatically = false
         useWideViewPort = true
         loadWithOverviewMode = true
         setSupportZoom(false)
@@ -105,10 +173,30 @@ fun WebView.applyPlayerSettings() {
         displayZoomControls = false
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         cacheMode = WebSettings.LOAD_DEFAULT
+        // Standard Chrome UA: strip the WebView markers ("; wv", "Version/4.0 ") that players sniff.
+        userAgentString = WebSettings.getDefaultUserAgent(context)
+            .replace("; wv", "")
+            .replace(Regex("""Version/\d+(\.\d+)* """), "")
     }
     setBackgroundColor(Color.BLACK)
     if (Build.VERSION.SDK_INT >= 26) setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
-    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+    CookieManager.getInstance().apply {
+        setAcceptCookie(true)
+        setAcceptThirdPartyCookies(this@applyPlayerSettings, true)  // player API/CDN hosts are third-party
+    }
+}
+
+/** Genuine touch tap (touchscreen source) at the view centre: gives the page real user activation. */
+fun View.tapCenter() {
+    val x = width / 2f
+    val y = height / 2f
+    val t = SystemClock.uptimeMillis()
+    listOf(MotionEvent.ACTION_DOWN to t, MotionEvent.ACTION_UP to t + 50).forEach { (action, time) ->
+        val ev = MotionEvent.obtain(t, time, action, x, y, 0)
+        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        dispatchTouchEvent(ev)
+        ev.recycle()
+    }
 }
 
 private class Holder(val root: FrameLayout, val web: WebView, val full: FrameLayout) {
@@ -150,19 +238,19 @@ actual fun PlatformEmbedPlayer(
                     web.destroy()
                 }
             )
-            web.webChromeClient = object : WebChromeClient() {
-                override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+            web.webChromeClient = PlayerChromeClient(
+                onShowCustom = { view, callback ->
                     h.customCb = callback
                     full.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                     full.visibility = View.VISIBLE
-                }
-                override fun onHideCustomView() {
+                },
+                onHideCustom = {
                     full.removeAllViews()
                     full.visibility = View.GONE
                     h.customCb?.onCustomViewHidden()
                     h.customCb = null
                 }
-            }
+            )
             root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             root.addView(full, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             controller.exec = { js -> if (h.alive) web.evaluateJavascript(js, null) }
