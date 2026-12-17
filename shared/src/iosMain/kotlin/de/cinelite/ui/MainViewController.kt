@@ -25,7 +25,6 @@ private class IosHost : PlatformHost {
     override val kind = HostKind.IOS
     override val versionName: String =
         (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String) ?: "1.0.0"
-    var controller: UIViewController? = null
 
     override fun setFullscreen(on: Boolean) = Unit
     override fun isFullscreen(): Boolean = false
@@ -34,7 +33,6 @@ private class IosHost : PlatformHost {
     override fun setPlayerMode(on: Boolean) {
         if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return
         val scene = UIApplication.sharedApplication.connectedScenes.firstOrNull { it is UIWindowScene } as? UIWindowScene ?: return
-        controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
         val mask = if (on) UIInterfaceOrientationMaskLandscape else UIInterfaceOrientationMaskPortrait
         scene.requestGeometryUpdateWithPreferences(UIWindowSceneGeometryPreferencesIOS(mask), errorHandler = null)
     }
@@ -54,5 +52,5 @@ fun MainViewController(): UIViewController {
     center.addObserverForName(UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue) { _ ->
         core.library.flush()
     }
-    return ComposeUIViewController { CineLiteApp(core, host) }.also { host.controller = it }
+    return ComposeUIViewController { CineLiteApp(core, host) }
 }
