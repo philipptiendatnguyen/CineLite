@@ -112,7 +112,19 @@ object ChromiumRuntime {
                             onInitializing { _state.value = State.Preparing }
                             onInitialized { _state.value = State.Ready }
                         }
-                        settings { cachePath = File(base, "chromium-cache").absolutePath }
+                        settings {
+                            cachePath = File(base, "chromium-cache").absolutePath
+                            // Point CEF at the downloaded bundle explicitly: otherwise the helper/resources are
+                            // resolved against java.home (the app's bundled JRE), every Chromium sub-process fails
+                            // to start and CEF aborts the whole process ("GPU process isn't usable").
+                            if (desktopOs != DesktopOs.MAC) {
+                                val dir = File(base, "chromium")
+                                val helper = if (desktopOs == DesktopOs.WINDOWS) "jcef_helper.exe" else "jcef_helper"
+                                browserSubProcessPath = File(dir, helper).absolutePath
+                                resourcesDirPath = dir.absolutePath
+                                localesDirPath = File(dir, "locales").absolutePath
+                            }
+                        }
                     },
                     onError = { _state.value = State.Failed(it?.message ?: "Chromium konnte nicht gestartet werden.") },
                     onRestartRequired = { _state.value = State.RestartRequired }
