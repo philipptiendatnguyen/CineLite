@@ -37,6 +37,7 @@ fun main() {
         ) {
             DisposableEffect(window) {
                 window.minimumSize = Dimension(760, 520)
+                host.awtWindow = window
                 // Sync on app open and whenever the window regains focus (desktop "resume").
                 val listener = object : WindowAdapter() {
                     override fun windowGainedFocus(e: WindowEvent?) { core.sync.onAppResume() }

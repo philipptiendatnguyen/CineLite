@@ -101,7 +101,8 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
     }
 
     PlatformBackHandler(true) { onExit() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // Hiding the bar removes the clicked button and its focus; without this Esc/F would go nowhere in fullscreen.
+    LaunchedEffect(fullscreen) { runCatching { focus.requestFocus() } }
 
     Column(
         Modifier.fillMaxSize().background(Color.Black)
