@@ -20,6 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.Kernel32
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef
+import com.sun.jna.platform.win32.WinUser
 import de.cinelite.core.AdShield
 import de.cinelite.core.Embed
 import de.cinelite.core.PlayerJs
@@ -62,8 +67,9 @@ internal object EdgeRuntime {
     @Volatile var startError: Throwable? = null
         private set
     private var started = false
+    private const val AUTOPLAY = "--autoplay-policy=no-user-gesture-required"
 
-    /** WebView2 profile/cache: per machine, never roaming and never next to the program files. */
+    /** WebView2 profile/cache: always user-writable and never roaming. */
     private fun dataDir(): String {
         val base = System.getenv("LOCALAPPDATA") ?: (System.getProperty("user.home") + "\\AppData\\Local")
         return File(base, "CineLite\\WebView2").apply { mkdirs() }.absolutePath
@@ -73,8 +79,12 @@ internal object EdgeRuntime {
         synchronized(this) {
             if (!started) {
                 started = true
-                System.setProperty("org.eclipse.swt.browser.EdgeArgs", "--autoplay-policy=no-user-gesture-required")
+                System.setProperty("org.eclipse.swt.browser.DefaultType", "edge")
+                System.setProperty("org.eclipse.swt.browser.EdgeArgs", AUTOPLAY)
                 System.setProperty("org.eclipse.swt.browser.EdgeDataDir", dataDir())
+                // Read by the WebView2 loader itself; must be set before the first environment is created.
+                Kernel32.INSTANCE.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", AUTOPLAY)
+                Kernel32.INSTANCE.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF000000")
                 Thread({
                     try {
                         val d = Display()
@@ -113,6 +123,15 @@ private class EdgeHost(
     private var loaded = false
 
     val canvas = object : Canvas() {
+        init {
+            background = java.awt.Color.BLACK
+            // SWT_AWT misses the canvas' initial bounds (shell stays 0x0 → invisible WebView2), so sync them explicitly.
+            addComponentListener(object : ComponentAdapter() {
+                override fun componentResized(e: ComponentEvent) {
+                    display?.takeUnless { it.isDisposed }?.asyncExec { fitToCanvas() }
+                }
+            })
+        }
         override fun addNotify() {
             super.addNotify()
             attach(this)
@@ -130,23 +149,21 @@ private class EdgeHost(
             return
         }
         display = d
-        // SWT_AWT misses the canvas' initial bounds (shell stays 0x0 at a stale offset → invisible WebView2), so sync them explicitly.
-        c.addComponentListener(object : ComponentAdapter() {
-            override fun componentResized(e: ComponentEvent) {
-                val w = c.width
-                val h = c.height
-                d.asyncExec { shell?.takeUnless { it.isDisposed }?.setBounds(0, 0, w, h) }
-            }
-        })
         d.asyncExec {
             if (disposed || browser != null) return@asyncExec
             try {
-                val s = SWT_AWT.new_Shell(d, c).apply { layout = FillLayout() }
-                val b = Browser(s, SWT.EDGE)
-                configure(b)
+                val s = SWT_AWT.new_Shell(d, c).apply {
+                    layout = FillLayout()
+                    background = d.getSystemColor(SWT.COLOR_BLACK)
+                }
                 shell = s
+                // SWT_AWT's own resize listener scales AWT's already scaled size again (2/3 at 150 %) and may run last.
+                s.addListener(SWT.Resize) { d.asyncExec { fitToCanvas() } }
+                val b = Browser(s, SWT.EDGE)
+                b.background = d.getSystemColor(SWT.COLOR_BLACK)
+                configure(b)
                 browser = b
-                s.setBounds(0, 0, c.width, c.height)
+                fitToCanvas()
                 s.layout()
                 pendingUrl?.let { open(b, it) }
             } catch (t: Throwable) {
@@ -154,6 +171,17 @@ private class EdgeHost(
                 onProblem("PLAYER · WebView2 · ${t::class.simpleName}: ${t.message}")
             }
         }
+    }
+
+    /** Fills the canvas in native pixels, so AWT and SWT may disagree about display scaling (125 %, 150 % …). */
+    private fun fitToCanvas() {
+        val s = shell?.takeUnless { it.isDisposed } ?: return
+        val hwnd = WinDef.HWND(Pointer(s.handle))
+        val parent = User32.INSTANCE.GetAncestor(hwnd, WinUser.GA_PARENT) ?: return
+        val r = WinDef.RECT()
+        val now = WinDef.RECT()
+        if (!User32.INSTANCE.GetClientRect(parent, r) || !User32.INSTANCE.GetClientRect(hwnd, now)) return
+        if (now.right != r.right || now.bottom != r.bottom) User32.INSTANCE.MoveWindow(hwnd, 0, 0, r.right, r.bottom, true)
     }
 
     private fun configure(b: Browser) {
@@ -289,7 +317,7 @@ internal fun EdgePlayer(
     LaunchedEffect(url) { host.load(url) }
     Column(modifier) {
         problem?.let { PlayerDiagnostic(it, url) }
-        SwingPanel(factory = { host.canvas }, modifier = Modifier.fillMaxWidth().weight(1f))
+        SwingPanel(background = Color.Black, factory = { host.canvas }, modifier = Modifier.fillMaxWidth().weight(1f))
     }
 }
 

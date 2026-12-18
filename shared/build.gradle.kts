@@ -10,7 +10,7 @@ plugins {
 
 kotlin {
     androidTarget { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
-    jvm("desktop") { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+    jvm("desktop") { compilerOptions { jvmTarget.set(JvmTarget.JVM_21) } } // SWT (WebView2) needs Java 21
     listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
         target.compilerOptions { optIn.addAll("kotlinx.cinterop.ExperimentalForeignApi", "kotlinx.cinterop.BetaInteropApi") }
         target.binaries.framework {

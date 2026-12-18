@@ -1,3 +1,4 @@
+import java.util.zip.ZipFile
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -9,8 +10,10 @@ plugins {
 
 val appVersion = providers.gradleProperty("cinelite.version").getOrElse("1.0.0")
 
-kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
-java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+// Java 21 everywhere: SWT (Windows WebView2 player) ships class files 65.0.
+val desktopJdk = 21
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_21) } }
+java { toolchain { languageVersion.set(JavaLanguageVersion.of(desktopJdk)) } }
 
 dependencies {
     implementation(project(":shared"))
@@ -20,6 +23,9 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "de.cinelite.desktop.MainKt"
+        // jpackage/jlink take the bundled runtime from here, not from whichever JDK happens to run Gradle.
+        javaHome = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(desktopJdk)) }
+            .get().metadata.installationPath.asFile.absolutePath
         // Embedded Chromium (KCEF/JCEF) needs access to AWT peers on every OS.
         jvmArgs += listOf(
             "-Dcinelite.version=$appVersion",
@@ -56,3 +62,38 @@ compose.desktop {
         buildTypes.release.proguard { isEnabled.set(false) }
     }
 }
+
+/**
+ * Fails when a packaged JAR contains classes newer than the bundled Java runtime (UnsupportedClassVersionError).
+ * -Pcinelite.scanDir=<dir> checks another unpacked app, e.g. the contents of the finished MSI.
+ */
+val verifyBundledRuntime by tasks.registering {
+    val scanDir = providers.gradleProperty("cinelite.scanDir").orNull
+    if (scanDir == null) dependsOn("createDistributable")
+    val root = scanDir?.let { file(it) } ?: layout.buildDirectory.dir("compose/binaries/main/app").get().asFile
+    doLast {
+        val release = root.walk().firstOrNull { it.name == "release" && it.isFile && it.path.contains("runtime") }
+            ?: throw GradleException("No bundled runtime below $root")
+        val java = Regex("JAVA_VERSION=\"(\\d+)").find(release.readText())!!.groupValues[1].toInt()
+        val jars = root.walk().filter { it.extension == "jar" }.toList()
+        if (jars.isEmpty()) throw GradleException("No JARs below $root")
+        var classes = 0
+        var highest = 0
+        val tooNew = sortedMapOf<String, Int>()
+        for (jar in jars) ZipFile(jar).use { zip ->
+            for (entry in zip.entries()) {
+                if (!entry.name.endsWith(".class")) continue
+                // Multi-release classes for a newer Java are never loaded by an older runtime.
+                val release = Regex("^META-INF/versions/(\\d+)/").find(entry.name)?.groupValues?.get(1)?.toInt()
+                if (release != null && release > java) continue
+                val major = zip.getInputStream(entry).use { s -> s.readNBytes(8).let { (it[6].toInt() and 0xff shl 8) or (it[7].toInt() and 0xff) } }
+                classes++
+                highest = maxOf(highest, major)
+                if (major > java + 44) tooNew[jar.name] = maxOf(tooNew[jar.name] ?: 0, major)
+            }
+        }
+        if (tooNew.isNotEmpty()) throw GradleException("Bundled Java $java (class file ${java + 44}) cannot load: $tooNew")
+        logger.lifecycle("Bundled Java $java: ${jars.size} JARs, $classes classes, highest class file $highest (limit ${java + 44})")
+    }
+}
+tasks.matching { it.name == "packageMsi" || it.name == "packageDmg" }.configureEach { dependsOn(verifyBundledRuntime) }
