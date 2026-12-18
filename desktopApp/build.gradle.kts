@@ -55,6 +55,9 @@ compose.desktop {
                 bundleID = "de.cinelite.desktop"
                 dockName = "CineLite"
                 minimumSystemVersion = "13.0"
+                infoPlist {
+                    extraKeysRawXml = "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>de.cinelite.desktop</string><key>CFBundleURLSchemes</key><array><string>cinelite</string></array></dict></array>"
+                }
                 iconFile.set(project.file("icons/cinelite.icns"))
             }
             linux { iconFile.set(project.file("icons/cinelite.png")) }

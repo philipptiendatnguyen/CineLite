@@ -2,12 +2,18 @@ package de.cinelite.ui
 
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
+import com.sun.jna.Function
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
+import com.sun.jna.ptr.IntByReference
 import de.cinelite.core.DesktopOs
 import de.cinelite.core.desktopOs
+import java.awt.FileDialog
+import java.awt.Frame
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 
 /** Windows / macOS window services: real fullscreen, external browser, version from the launcher. */
 class DesktopHost(private val window: WindowState, override val versionName: String) : PlatformHost {
@@ -16,6 +22,12 @@ class DesktopHost(private val window: WindowState, override val versionName: Str
 
     /** Native window; set by the launcher once it exists. */
     var awtWindow: java.awt.Window? = null
+        set(w) {
+            field = w
+            if (w == null || desktopOs != DesktopOs.WINDOWS) return
+            if (w.isDisplayable) darkTitleBar(w)
+            else w.addWindowListener(object : WindowAdapter() { override fun windowOpened(e: WindowEvent) = darkTitleBar(w) })
+        }
     private var borderless: Borderless? = null
 
     override fun setFullscreen(on: Boolean) {
@@ -38,6 +50,27 @@ class DesktopHost(private val window: WindowState, override val versionName: Str
     override fun isFullscreen(): Boolean = borderless != null || window.placement == WindowPlacement.Fullscreen
     override fun setPlayerMode(on: Boolean) = Unit
     override fun openExternal(url: String) = openInBrowser(url)
+
+    private fun dialog(title: String, mode: Int) = FileDialog(awtWindow as? Frame, title, mode)
+
+    override val pickFiles: (((Map<String, String>) -> Unit) -> Unit) = { result ->
+        val d = dialog("Dateien auswählen", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
+        result(d.files.mapNotNull { f -> runCatching { f.name to f.readText() }.getOrNull() }.toMap())
+    }
+
+    override val saveFile: ((String, String) -> Unit) = { name, text ->
+        val d = dialog("Speichern unter", FileDialog.SAVE).apply { file = name; isVisible = true }
+        d.files.firstOrNull()?.let { f -> runCatching { f.writeText(text) } }
+    }
+}
+
+/** Title bar in the app's black: attribute 20 is the dark frame (Windows 10 2004+), 35 the exact colour (Windows 11). */
+private fun darkTitleBar(w: java.awt.Window) {
+    runCatching {
+        val set = Function.getFunction("dwmapi", "DwmSetWindowAttribute")
+        val hwnd = WinDef.HWND(Native.getWindowPointer(w))
+        listOf(20 to 1, 35 to 0x0B0705).forEach { (attribute, value) -> set.invokeInt(arrayOf(hwnd, attribute, IntByReference(value), 4)) }
+    }
 }
 
 /**

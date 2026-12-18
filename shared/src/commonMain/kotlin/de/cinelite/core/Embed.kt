@@ -1,10 +1,13 @@
 package de.cinelite.core
 
+import okio.ByteString.Companion.encodeUtf8
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import io.ktor.http.appendPathSegments
+import kotlinx.serialization.Serializable
 
 /** What to play: a movie, a TV episode or an anime episode (AniList id). */
+@Serializable
 data class PlayTarget(
     val media: Media,
     val season: Int = 1,
@@ -30,6 +33,14 @@ data class EmbedOptions(
  * `/movie/{tmdbId}`, `/tv/{tmdbId}/{season}/{episode}`, `/anime/{anilistId}/{episode}`.
  */
 object Embed {
+    /** Minimal player page for a plain stream, for desktop web views that would download the file instead. */
+    fun streamPage(url: String, start: Long): String {
+        val safe = url.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
+        val html = "<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%}</style>" +
+            "<video src=\"$safe#t=$start\" controls autoplay></video>"
+        return "data:text/html;base64," + html.encodeUtf8().base64()
+    }
+
     /** Normalizes user input ("example.org/de/" -> "https://example.org/de"); null if unusable. */
     fun normalizeBase(raw: String?): String? {
         val t = raw?.trim().orEmpty()

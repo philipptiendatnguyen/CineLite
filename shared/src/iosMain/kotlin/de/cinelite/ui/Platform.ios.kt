@@ -14,12 +14,14 @@ import de.cinelite.core.PlayerJs
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSCachesDirectory
+import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
 import platform.Foundation.NSUserDomainMask
 import platform.UIKit.UIColor
 import platform.WebKit.WKAudiovisualMediaTypeNone
+import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationAction
 import platform.WebKit.WKNavigationActionPolicy
 import platform.WebKit.WKNavigationDelegateProtocol
@@ -48,7 +50,12 @@ private class BridgeHandler(private val deliver: (String) -> Unit) : NSObject(),
 }
 
 /** Navigation shield: main frame locked to the embed host, ad hosts and new windows cancelled. */
-private class ShieldDelegate(private val lockHost: String?) : NSObject(), WKNavigationDelegateProtocol {
+private class ShieldDelegate(private val lockHost: String?, private val onFailure: (String) -> Unit) : NSObject(), WKNavigationDelegateProtocol {
+    override fun webView(webView: WKWebView, didFailProvisionalNavigation: WKNavigation?, withError: NSError) {
+        // -999: replaced by a newer navigation, 204: handed over to the media player. Neither is a failure.
+        if (withError.code != -999L && withError.code != 204L) onFailure("PLAYER · ${withError.localizedDescription}")
+    }
+
     override fun webView(
         webView: WKWebView,
         decidePolicyForNavigationAction: WKNavigationAction,
@@ -74,6 +81,8 @@ private class ShieldDelegate(private val lockHost: String?) : NSObject(), WKNavi
 @Composable
 actual fun PlatformEmbedPlayer(
     url: String,
+    native: Boolean,
+    startSeconds: Long,
     lockHost: String?,
     controller: EmbedController,
     onMessage: (String) -> Unit,
@@ -83,7 +92,7 @@ actual fun PlatformEmbedPlayer(
     val latestMessage by rememberUpdatedState(onMessage)
     val handler = remember { BridgeHandler { latestMessage(it) } }
     // WKWebView holds its navigationDelegate weakly: keep a strong reference in composition.
-    val delegate = remember(lockHost) { ShieldDelegate(lockHost) }
+    val delegate = remember(lockHost) { ShieldDelegate(lockHost) { controller.onFailure?.invoke(it) } }
     val web = remember {
         val config = WKWebViewConfiguration().apply {
             allowsInlineMediaPlayback = true
@@ -93,7 +102,7 @@ actual fun PlatformEmbedPlayer(
                 WKUserScript(
                     source = PlayerJs.bridge(PlayerJs.SEND_WEBKIT),
                     injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
-                    forMainFrameOnly = true
+                    forMainFrameOnly = false
                 )
             )
         }
@@ -119,7 +128,8 @@ actual fun PlatformEmbedPlayer(
     LaunchedEffect(url) {
         if (loaded[0] != url) {
             loaded[0] = url
-            NSURL.URLWithString(url)?.let { web.loadRequest(NSURLRequest.requestWithURL(it)) }
+            // Safari plays HLS and MP4 itself; the fragment sets the start position.
+            NSURL.URLWithString(if (native && startSeconds > 0) "$url#t=$startSeconds" else url)?.let { web.loadRequest(NSURLRequest.requestWithURL(it)) }
         }
     }
     UIKitView(factory = { web }, modifier = modifier)

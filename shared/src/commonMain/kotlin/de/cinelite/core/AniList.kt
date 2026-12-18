@@ -49,6 +49,11 @@ class AniListClient(private val http: HttpClient) {
         }
     }
 
+    /** Planned length of the season; null while AniList does not know it. */
+    suspend fun episodeTotal(id: Long): Int? =
+        query("query(\$id:Int){Media(id:\$id,type:ANIME){episodes}}", buildJsonObject { put("id", id) })
+            ?.get("episodes")?.takeIf { it !is JsonNull }?.jsonPrimitive?.intOrNull
+
     private suspend fun query(q: String, variables: JsonElement): JsonObject? = try {
         val body = buildJsonObject { put("query", q); put("variables", variables) }.toString()
         val resp = http.post("https://graphql.anilist.co") {

@@ -203,4 +203,4 @@ jobs:
             | macOS 13+ Apple Silicon | `CineLite-macos-arm64.dmg` |
             | iOS/iPadOS 16+ (unsigned, sideload) | `CineLite-ios-unsigned.ipa` |
 
-            Setup: enter your TMDB API key and your embed player base URL in the app. Sync (optional): Settings → Synchronisierung (private GitHub Gist or the self-hosted server in `sync-server/`).
+            Setup: scan the QR code on the TV with your phone, or enter your TMDB API key and your own source in the app. No streaming source is built in. Sync (optional): Einstellungen → Synchronisierung (private GitHub Gist or the self-hosted server in `sync-server/`).

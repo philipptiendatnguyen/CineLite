@@ -149,12 +149,16 @@ object ChromiumRuntime {
 @Composable
 actual fun PlatformEmbedPlayer(
     url: String,
+    native: Boolean,
+    startSeconds: Long,
     lockHost: String?,
     controller: EmbedController,
     onMessage: (String) -> Unit,
     onKey: (PlayerKey) -> Unit,
     modifier: Modifier
 ) {
+    @Suppress("NAME_SHADOWING")
+    val url = if (native) remember(url) { Embed.streamPage(url, startSeconds) } else url
     if (desktopOs == DesktopOs.WINDOWS) {
         EdgePlayer(url, lockHost, controller, onMessage, onKey, modifier)
         return
@@ -232,10 +236,10 @@ private fun ChromiumView(
         client.addMessageRouter(router)
         client.addLoadHandler(object : CefLoadHandlerAdapter() {
             override fun onLoadStart(browser: CefBrowser?, frame: CefFrame?, transitionType: CefRequest.TransitionType?) {
-                if (frame?.isMain == true) browser?.executeJavaScript(bridge, frame.url, 0)
+                frame?.executeJavaScript(bridge, frame.url, 0)
             }
             override fun onLoadEnd(browser: CefBrowser?, frame: CefFrame?, httpStatusCode: Int) {
-                if (frame?.isMain == true) browser?.executeJavaScript(bridge, frame.url, 0)
+                frame?.executeJavaScript(bridge, frame.url, 0)
             }
             override fun onLoadError(
                 browser: CefBrowser?, frame: CefFrame?, errorCode: CefLoadHandler.ErrorCode?, errorText: String?, failedUrl: String?
@@ -244,7 +248,7 @@ private fun ChromiumView(
                 val where = runCatching { URI(failedUrl).let { "${it.host}${it.path}" } }.getOrDefault(failedUrl.orEmpty())
                 val msg = "PLAYER · $where · ${errorText ?: errorCode}"
                 System.err.println("CineLite $msg")
-                SwingUtilities.invokeLater { latestProblem(msg) }
+                SwingUtilities.invokeLater { latestProblem(msg); controller.onFailure?.invoke(msg) }
             }
         })
         client.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {

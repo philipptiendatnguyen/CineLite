@@ -7,11 +7,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** Manual DI root shared by every platform: zero reflection, one instance per process. */
-class CineCore(dataDir: String, val secrets: SecureStore) {
+class CineCore(private val dataDir: String, val secrets: SecureStore) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** For page models: their state is only written on the main thread. Network calls leave it by themselves. */
+    val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val clientConfig: HttpClientConfig<*>.() -> Unit = {
         install(HttpTimeout) {
@@ -29,10 +34,38 @@ class CineCore(dataDir: String, val secrets: SecureStore) {
     private val apiHttp: HttpClient = createHttpClient("$dataDir/http-cache", clientConfig)
 
     val settings = DeviceSettings(dataDir)
-    val library = LibraryStore(dataDir, scope)
+    val library = LibraryStore(dataDir, scope, settings.value.activeProfile)
     val repo = TmdbRepository(apiHttp, key = { tmdbKey() })
     val aniList = AniListClient(http)
+    val idMap = IdMap(dataDir, http, library, aniList)
     val sync = SyncManager(library, settings, secrets, http, scope)
+    val sources = SourceStore(library, secrets)
+    val router = SourceRouter(http, scope, sources::list, sources::token, ::embedOptions)
+    val link = LinkClient(http)
+    val party = PartyClient(http, scope, { settings.value.serverUrl }, { secrets.get(Secrets.SYNC_TOKEN).orEmpty() }, settings.value.deviceId)
+    val trackers = TrackerSync(this, scope)
+    val episodes = EpisodeTracker(this)
+    private val hubStores = HashMap<HubId, HubStore>()
+
+    /** Reads the saved page on first use, so call it for [HubId.HOME] while the app starts. */
+    fun hub(id: HubId): HubStore = hubStores.getOrPut(id) { HubStore(dataDir, repo, scope, id) }
+
+    fun selectProfile(id: String) {
+        library.selectProfile(id)
+        settings.update { it.copy(activeProfile = id) }
+    }
+
+    /** App opened or came back to the front. */
+    fun onAppResume() {
+        sync.onAppResume()
+        trackers.onAppResume()
+        scope.launch { if (settings.value.episodeAlerts) episodes.check() }
+    }
+
+    fun onAppPause() {
+        library.flush()
+        sync.onAppPause()
+    }
 
     fun tmdbKey(): String? = secrets.get(Secrets.TMDB)?.takeIf { it.isNotBlank() }
 
@@ -47,8 +80,10 @@ class CineCore(dataDir: String, val secrets: SecureStore) {
     fun embedBase(): String? = Embed.normalizeBase(library.pref(PrefKeys.EMBED_BASE_URL))
     val embedBaseFlow: Flow<String?> = library.prefFlow(PrefKeys.EMBED_BASE_URL).map { Embed.normalizeBase(it) }
 
-    fun accentHex(): String = normalizeHex(library.pref(PrefKeys.ACCENT_COLOR)) ?: DEFAULT_ACCENT
-    val accentFlow: Flow<String> = library.prefFlow(PrefKeys.ACCENT_COLOR).map { normalizeHex(it) ?: DEFAULT_ACCENT }
+    /** A profile colour wins over the general one. */
+    fun accentHex(): String = normalizeHex(library.activeProfileNow().accent) ?: normalizeHex(library.pref(PrefKeys.ACCENT_COLOR)) ?: DEFAULT_ACCENT
+    val accentFlow: Flow<String> = combine(library.activeProfile, library.prefFlow(PrefKeys.ACCENT_COLOR)) { p, a -> normalizeHex(p.accent) ?: normalizeHex(a) ?: DEFAULT_ACCENT }
+        .distinctUntilChanged()
 
     fun embedOptions(startSeconds: Long) = EmbedOptions(
         color = accentHex(),
@@ -58,7 +93,7 @@ class CineCore(dataDir: String, val secrets: SecureStore) {
 
     companion object {
         const val DEFAULT_ACCENT = "FF3B4E"
-        val ACCENTS = listOf("FF3B4E", "FF8A3D", "FFC94D", "3DDC97", "3DB8FF", "8B7CFF", "FF5FA2", "F7F8FA")
+        val ACCENTS = listOf("FF3B4E", "FF8A3D", "FFC94D", "3DDC97", "3DB8FF", "FF5FA2", "F7F8FA")
 
         fun normalizeHex(raw: String?): String? {
             val h = raw?.trim()?.removePrefix("#")?.uppercase() ?: return null

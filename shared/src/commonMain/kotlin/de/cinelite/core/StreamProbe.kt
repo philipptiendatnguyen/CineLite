@@ -17,8 +17,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Detects when the user's embed route resolves to a direct media stream instead of an HTML player,
- * so native players can bypass the WebView. HTML responses are abandoned after the headers.
+ * Looks at what an address answers with: a direct media stream (native players can bypass the WebView)
+ * or an HTML player page. HTML and media bodies are abandoned after the headers.
  */
 object StreamProbe {
     private val streamExt = Regex("""\.(m3u8|mp4|m4v|webm|mkv)$""", RegexOption.IGNORE_CASE)
@@ -27,27 +27,35 @@ object StreamProbe {
     )
     private val urlKeys = listOf("streamUrl", "stream_url", "stream", "hls", "file", "url", "src", "source")
 
+    class Answer(val status: Int, val stream: String?) {
+        val ok: Boolean get() = status in 200..299
+        val reason: String get() = "HTTP $status"
+    }
+
     /** True when the URL path itself names a stream (no request needed). */
     fun looksLikeStream(url: String): Boolean =
         runCatching { streamExt.containsMatchIn(Url(url).encodedPath) }.getOrDefault(false)
+
+    /** One GET, headers first. Network failures are thrown to the caller. */
+    suspend fun inspect(http: HttpClient, url: String): Answer =
+        http.prepareGet(url) { header(HttpHeaders.Accept, "*/*") }.execute { resp ->
+            if (!resp.status.isSuccess()) return@execute Answer(resp.status.value, null)
+            val type = resp.contentType()?.let { "${it.contentType}/${it.contentSubtype}".lowercase() }.orEmpty()
+            val finalUrl = resp.call.request.url.toString()
+            val stream = when {
+                type.startsWith("video/") || type in streamTypes || looksLikeStream(finalUrl) -> finalUrl
+                type == "application/json" && (resp.contentLength() ?: 0L) < 262_144L ->
+                    findStream(LenientJson.parseToJsonElement(resp.bodyAsText()), 0)
+                else -> null
+            }
+            Answer(resp.status.value, stream)
+        }
 
     /** Direct stream URL for [url], or null when it is a regular (HTML) player page or unreachable. */
     suspend fun resolve(http: HttpClient, url: String, timeoutMs: Long = 6_000): String? {
         if (looksLikeStream(url)) return url
         return try {
-            withTimeout(timeoutMs) {
-                http.prepareGet(url) { header(HttpHeaders.Accept, "*/*") }.execute { resp ->
-                    if (!resp.status.isSuccess()) return@execute null
-                    val type = resp.contentType()?.let { "${it.contentType}/${it.contentSubtype}".lowercase() }.orEmpty()
-                    val finalUrl = resp.call.request.url.toString()
-                    when {
-                        type.startsWith("video/") || type in streamTypes -> finalUrl
-                        type == "application/json" && (resp.contentLength() ?: 0L) < 262_144L ->
-                            findStream(LenientJson.parseToJsonElement(resp.bodyAsText()), 0)
-                        else -> null
-                    }
-                }
-            }
+            withTimeout(timeoutMs) { inspect(http, url).stream }
         } catch (e: CancellationException) {
             if (e is kotlinx.coroutines.TimeoutCancellationException) null else throw e
         } catch (e: Exception) {

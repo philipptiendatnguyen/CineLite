@@ -4,8 +4,8 @@ import kotlin.concurrent.Volatile
 
 /**
  * Platform-neutral playback bookkeeping shared by every player (TV activity, phone, iOS, desktop):
- * embed URL, resume persistence (throttled), finished-movie handling and "next episode" logic.
- * Thread-safe for single-writer bridge callbacks.
+ * source routing and failover, resume persistence (throttled), watched marks, skip times and
+ * "next episode" logic. Thread-safe for single-writer bridge callbacks.
  */
 class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
     @Volatile var target: PlayTarget = initial
@@ -18,11 +18,20 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
         private set
     @Volatile var duration: Long = 0
         private set
+    @Volatile var route: Route? = null
+        private set
     @Volatile private var lastWrite = 0L
+    @Volatile private var segments: List<SkipSegment> = emptyList()
+    /** Episode already counted as watched: its closing credits must not overwrite the resume entry again. */
+    @Volatile private var finished: Pair<Int, Int>? = null
+    /** Episode whose fixed jump was used: offering it again would skip into the story. */
+    @Volatile private var jumped: Pair<Int, Int>? = null
+    private val failed = HashSet<String>()
 
-    /** Episodes per season (tv) for "next episode"; filled by [loadEpisodeCounts]. */
+    /** Episodes per season (tv) for "next episode"; filled by [loadMeta]. */
     @Volatile private var seasonCounts: Map<Int, Int> = emptyMap()
     @Volatile private var animeCount: Int? = null
+    @Volatile private var anime = initial.anilistId != null
 
     val label: String
         get() = when {
@@ -31,24 +40,59 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
             else -> "Film"
         }
 
-    /** Null when no embed provider is configured yet. */
-    fun url(): String? {
-        val base = core.embedBase() ?: return null
-        return Embed.url(base, target.copy(season = season, episode = episode), core.embedOptions(target.startSeconds))
+    private fun here() = target.copy(season = season, episode = episode)
+
+    /** Picks a source for the current title/episode. Null when no source is configured or none works. */
+    suspend fun open(): Route? = core.router.pick(here(), failed).also { route = it }
+
+    /** The route that needs no check (single web player), so playback starts without any delay. */
+    fun openNow(): Route? = core.router.immediate(here(), failed)?.also { route = it }
+
+    val canFailover: Boolean get() = core.router.enabled().any { it.id !in failed && it.id != route?.source?.id }
+
+    /** Gives up on the current source and continues on the next one at the same position. */
+    suspend fun failover(reason: String): Route? {
+        route?.source?.id?.let { failed += it; core.router.markDown(it, reason) }
+        target = target.copy(startSeconds = position)
+        return open()
     }
 
-    fun lockHost(): String? = core.embedBase()?.let { Embed.lockHost(it) }
+    fun lockHost(): String? = route?.takeIf { !it.native }?.source?.url?.let { Embed.lockHost(it) }
 
-    suspend fun loadEpisodeCounts() {
+    suspend fun loadMeta() {
         val t = target
         when {
             t.anilistId != null -> animeCount = core.aniList.episodeCount(t.anilistId)
             t.media.type == "tv" -> core.repo.tv(t.media.id).getOrNull()?.let { d ->
                 seasonCounts = d.seasons.filter { it.seasonNumber > 0 && it.episodeCount > 0 }
                     .associate { it.seasonNumber to it.episodeCount }
+                anime = d.toMedia().isAnimeCandidate
             }
         }
+        loadSkipTimes()
     }
+
+    private suspend fun loadSkipTimes() {
+        segments = emptyList()
+        val t = target
+        if (t.media.type != "tv" || !core.settings.value.skipIntro) return
+        val s = season
+        val e = episode
+        // Community times exist for anime only; everything else uses the manual jump.
+        if (!anime) return
+        val mal = core.idMap.resolve(t.media.id, s, t.media.title)?.mal ?: return
+        val found = SkipTimes.fetch(core.http, mal, e)
+        if (season == s && episode == e) segments = found
+    }
+
+    /** Skip and "next episode" offers for the current position. */
+    fun offer(ended: Boolean): Offer = PlaybackAssist.offer(
+        position, duration, target.isEpisodic, nextEpisode() != null, segments,
+        core.settings.value.let { if (it.skipIntro && jumped != season to episode) it.manualSkipSeconds else 0 }, ended
+    )
+
+    /** Call when the skip offer was taken. */
+    fun onSkipped() { if (segments.none { it.intro }) jumped = season to episode }
 
     /** Next (season, episode) after the one playing, or null (movie / last episode / unknown). */
     fun nextEpisode(): Pair<Int, Int>? {
@@ -64,15 +108,23 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
         }
     }
 
-    /** Switches to the next episode (persisting the current one first); returns the new URL. */
-    fun advance(): String? {
-        val (s, e) = nextEpisode() ?: return null
+    /** Switches to the next episode (persisting the current one first); the caller then opens it. */
+    fun advance(): Boolean {
+        val (s, e) = nextEpisode() ?: return false
         persist()
-        season = s; episode = e
-        position = 0; duration = 0
-        target = target.copy(season = s, episode = e, startSeconds = 0)
-        return url()
+        jump(s, e, 0)
+        return true
     }
+
+    /** Follows a watch party or a manual choice to another episode. */
+    fun jump(s: Int, e: Int, start: Long) {
+        season = s; episode = e
+        position = start; duration = 0
+        segments = emptyList()
+        target = target.copy(season = s, episode = e, startSeconds = start)
+    }
+
+    suspend fun onEpisodeChanged() = loadSkipTimes()
 
     /** Feeds a bridge payload; returns the parsed update (for HUD sync) or null if irrelevant. */
     fun onBridgeMessage(payload: String): PlayerUpdate? {
@@ -84,24 +136,36 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
         position = u.currentTime.toLong()
         if (u.duration > 0) duration = u.duration.toLong()
         val now = nowMillis()
-        if (position > 3 && (u.terminal || now - lastWrite > 5_000)) {
+        if (u.ended) finish()
+        else if (position > 3 && (u.terminal || now - lastWrite > 5_000)) {
             lastWrite = now
             persist()
         }
         return u
     }
 
-    /** Saves resume state; a movie past 95 % moves from "continue watching" to history. */
+    private fun finish() {
+        val now = season to episode
+        if (finished == now) return
+        finished = now
+        val tv = target.isEpisodic
+        core.library.markFinished(target.media, if (tv) season else null, if (tv) episode else null, if (tv) nextEpisode() else null)
+    }
+
+    /** Saves the resume position; from [WATCHED] on the title or episode counts as watched. */
     fun persist() {
         val pos = position
         val dur = duration
         if (pos <= 3) return
-        val m = target.media
         val tv = target.isEpisodic
-        if (!tv && dur > 0 && pos >= dur * 95 / 100) {
-            core.library.markFinished(m, null, null)
-            return
+        if (dur > 0 && pos >= dur * WATCHED) { finish(); return }
+        if (finished == season to episode) {
+            // Only a real rewind turns a finished episode back into one that is being watched.
+            if (dur <= 0 || pos >= dur * 0.8) return
+            finished = null
         }
-        core.library.saveProgress(m, if (tv) season else null, if (tv) episode else null, pos, dur)
+        core.library.saveProgress(target.media, if (tv) season else null, if (tv) episode else null, pos, dur)
     }
+
+    companion object { const val WATCHED = 0.9 }
 }

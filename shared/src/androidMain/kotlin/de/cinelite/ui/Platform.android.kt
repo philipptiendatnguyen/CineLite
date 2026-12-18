@@ -240,12 +240,18 @@ private class Holder(val root: FrameLayout, val web: WebView, val full: FrameLay
 @Composable
 actual fun PlatformEmbedPlayer(
     url: String,
+    native: Boolean,
+    startSeconds: Long,
     lockHost: String?,
     controller: EmbedController,
     onMessage: (String) -> Unit,
     onKey: (PlayerKey) -> Unit,
     modifier: Modifier
 ) {
+    if (native) {
+        NativeStreamPlayer(url, startSeconds, controller, onMessage, modifier)
+        return
+    }
     val latestMessage by rememberUpdatedState(onMessage)
     val main = remember { Handler(Looper.getMainLooper()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -265,6 +271,7 @@ actual fun PlatformEmbedPlayer(
             web.installBridge(PlayerJs.bridge(PlayerJs.SEND_ANDROID))
             web.webViewClient = ShieldWebClient(
                 lockHost, PlayerJs.bridge(PlayerJs.SEND_ANDROID),
+                onMainFrameError = { reason -> controller.onFailure?.invoke("PLAYER · $reason") },
                 onRendererGone = {
                     h.alive = false
                     (web.parent as? ViewGroup)?.removeView(web)

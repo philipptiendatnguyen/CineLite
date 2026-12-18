@@ -36,7 +36,9 @@ import platform.Foundation.timeIntervalSince1970
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
+import platform.Security.SecRandomCopyBytes
 import platform.Security.errSecSuccess
+import platform.Security.kSecRandomDefault
 import platform.Security.kSecAttrAccessible
 import platform.Security.kSecAttrAccessibleAfterFirstUnlock
 import platform.Security.kSecAttrAccount
@@ -49,6 +51,15 @@ import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
 
 actual fun nowMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+
+actual fun secureRandom(size: Int): ByteArray = ByteArray(size).also { b ->
+    b.usePinned { check(SecRandomCopyBytes(kSecRandomDefault, size.convert(), it.addressOf(0)) == errSecSuccess) }
+}
+
+/** Only needed to host the setup page or to look for the sync server; both start from a TV or computer. */
+actual fun localIpv4(): List<String> = emptyList()
+
+actual fun startSetupHost(onSubmit: suspend (SetupForm) -> String?): SetupHost? = null
 
 /** NSURLSession keeps its own shared URL cache; [cacheDir] is not needed here. */
 actual fun createHttpClient(cacheDir: String?, config: HttpClientConfig<*>.() -> Unit): HttpClient =

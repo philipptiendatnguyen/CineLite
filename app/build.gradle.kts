@@ -86,11 +86,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation(libs.activity.compose)
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
-    implementation("androidx.navigation:navigation-compose:2.9.5")
+    implementation("androidx.work:work-runtime:2.12.0")          // new episodes, twice a day
+    implementation("androidx.tvprovider:tvprovider:1.1.0")       // Android TV home screen rows
     implementation("androidx.core:core-ktx:1.17.0")
-    // Native fast path for direct .m3u8/.mp4 streams (progressive + HLS only, keeps the APK small).
-    implementation("androidx.media3:media3-exoplayer:1.8.0")
-    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
 }

@@ -78,7 +78,7 @@ class TmdbRepository(
             mutex.withLock {
                 cache.remove(key)
                 cache[key] = Entry(nowMillis(), fresh)
-                while (cache.size > 64) cache.remove(cache.keys.first())
+                while (cache.size > 200) cache.remove(cache.keys.first())
             }
             Result.success(fresh)
         } catch (e: CancellationException) {
@@ -123,15 +123,40 @@ class TmdbRepository(
             page("discover/movie", "with_genres" to genres, "sort_by" to "popularity.desc").results.toMediaList("movie")
         }
 
+    /** One page of a filtered category grid. */
+    suspend fun browse(f: BrowseFilter, page: Int = 1): Result<Pair<List<Media>, Int>> =
+        cached("b:${f.type}:${f.params()}:$page", 900_000L) {
+            get("discover/${f.type}", f.params() + ("page" to "$page"), PageDto.serializer())
+        }.map { p -> p.results.toMediaList(f.type) to p.totalPages }
+
+    suspend fun topRated(type: String): Result<List<Media>> =
+        cached("top:$type", 900_000L) { page("$type/top_rated").results.toMediaList(type) }
+
+    suspend fun trendingDay(type: String): Result<List<Media>> =
+        cached("trend:$type", 900_000L) { page("trending/$type/day").results.toMediaList(type) }
+
+    suspend fun collection(id: Long): Result<CollectionDto> = cached("c:$id", 600_000L) {
+        get("collection/$id", emptyList(), CollectionDto.serializer())
+    }
+
+    suspend fun person(id: Long): Result<PersonDto> = cached("p:$id", 600_000L) {
+        get("person/$id", listOf("append_to_response" to "combined_credits"), PersonDto.serializer())
+    }
+
+    /** Film search narrowed to a release year (Letterboxd import). */
+    suspend fun searchMovie(title: String, year: String?): Result<List<Media>> = cached("sm:$title:$year", 600_000L) {
+        page("search/movie", "query" to title, "year" to year).results.toMediaList("movie")
+    }
+
     suspend fun search(query: String): Result<List<Media>> =
         cached("s:$query", 120_000L) { page("search/multi", "query" to query).results.toMediaList() }
 
     suspend fun movie(id: Long): Result<MovieDetailDto> = cached("m:$id", 600_000L) {
-        get("movie/$id", emptyList(), MovieDetailDto.serializer())
+        get("movie/$id", listOf("append_to_response" to "credits,recommendations"), MovieDetailDto.serializer())
     }
 
     suspend fun tv(id: Long): Result<TvDetailDto> = cached("t:$id", 600_000L) {
-        get("tv/$id", emptyList(), TvDetailDto.serializer())
+        get("tv/$id", listOf("append_to_response" to "credits,recommendations"), TvDetailDto.serializer())
     }
 
     suspend fun season(id: Long, n: Int): Result<SeasonDetailDto> = cached("t:$id:$n", 600_000L) {

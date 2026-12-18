@@ -1,6 +1,6 @@
 package de.cinelite.core
 
-private val secretParam = Regex("""(api_key|token|access_token)=[^&\s\]]+""", RegexOption.IGNORE_CASE)
+private val secretParam = Regex("""(api_key|apikey|x-emby-token|token|access_token|refresh_token|client_secret|pin)=[^&\s\]]+""", RegexOption.IGNORE_CASE)
 private val bearer = Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE)
 
 /** Removes credentials that exception messages may carry (request URLs with api_key, auth headers). */

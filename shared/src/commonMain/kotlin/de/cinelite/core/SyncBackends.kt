@@ -14,6 +14,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -103,12 +105,28 @@ class GistBackend(private val http: HttpClient, private val token: String, priva
 }
 
 /** Self-hosted sync API (see sync-server/): `GET /sync` and `POST /sync` with a bearer token. */
-class ServerBackend(private val http: HttpClient, baseUrl: String, private val token: String) : SyncBackend {
+class ServerBackend(private val http: HttpClient, baseUrl: String, private val token: String, private val device: String = "") : SyncBackend {
     private val endpoint = baseUrl.trim().trimEnd('/').let { if (it.endsWith("/sync")) it else "$it/sync" }
 
     private fun HttpRequestBuilder.auth() {
         if (token.isNotBlank()) header(HttpHeaders.Authorization, "Bearer $token")
         header(HttpHeaders.Accept, "application/json")
+        if (device.isNotEmpty()) header("X-Device", device)
+    }
+
+    private val snapshots = endpoint.removeSuffix("/sync") + "/snapshots"
+
+    /** States the server kept, newest first: id (epoch ms). Empty on servers before 1.1.0. */
+    suspend fun snapshotIds(): List<Long> {
+        val resp = http.get(snapshots) { auth() }
+        if (!resp.status.isSuccess()) return emptyList()
+        return LenientJson.decodeFromString(ListSerializer(Long.serializer()), resp.bodyAsText())
+    }
+
+    suspend fun snapshot(id: Long): SyncDoc {
+        val resp = http.get("$snapshots/$id") { auth() }
+        if (!resp.status.isSuccess()) resp.fail("Sync-Server")
+        return SyncMerge.decode(resp.bodyAsText())
     }
 
     override suspend fun pull(): SyncDoc? {

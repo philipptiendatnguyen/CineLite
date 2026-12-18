@@ -304,7 +304,7 @@ internal fun EdgePlayer(
             lockHost,
             onMessage = { p -> SwingUtilities.invokeLater { latestMessage(p) } },
             onKey = { k -> SwingUtilities.invokeLater { latestKey(k) } },
-            onProblem = { p -> SwingUtilities.invokeLater { if (p != problem) { p?.let { System.err.println("CineLite $it") }; problem = p } } }
+            onProblem = { p -> SwingUtilities.invokeLater { if (p != problem) { p?.let { System.err.println("CineLite $it"); controller.onFailure?.invoke(it) }; problem = p } } }
         )
     }
     DisposableEffect(host) {

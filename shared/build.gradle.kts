@@ -29,6 +29,13 @@ kotlin {
     }
 
     sourceSets {
+        // JVM code used by both Android and desktop.
+        getByName("androidMain").kotlin.srcDir("src/jvmCommon/kotlin")
+        getByName("desktopMain").kotlin.srcDir("src/jvmCommon/kotlin")
+        // Image sampling on top of Skia, used by desktop and iOS.
+        getByName("desktopMain").kotlin.srcDir("src/skiaCommon/kotlin")
+        iosMain.configure { kotlin.srcDir("src/skiaCommon/kotlin") }
+        getByName("desktopTest").dependencies { implementation("com.google.zxing:core:3.5.4") }
         commonMain.dependencies {
             api(compose.runtime)
             api(compose.foundation)
@@ -48,6 +55,9 @@ kotlin {
             api(libs.coroutines.android)
             implementation(libs.security.crypto)
             implementation("androidx.webkit:webkit:1.14.0")
+            // Native path for direct HLS/MP4 streams (progressive + HLS only, keeps the APK small).
+            api("androidx.media3:media3-exoplayer:1.8.0")
+            api("androidx.media3:media3-exoplayer-hls:1.8.0")
             implementation(libs.activity.compose)
             implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
         }

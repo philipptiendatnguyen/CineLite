@@ -18,6 +18,12 @@ interface PlatformHost {
     /** Android only: switch between TV (D-Pad) and touch UI. */
     val uiModeSwitch: ((String) -> Unit)? get() = null
     val versionName: String
+    /** Opens a file chooser and returns name to text; null where the platform has no chooser. */
+    val pickFiles: ((onResult: (Map<String, String>) -> Unit) -> Unit)? get() = null
+    /** Offers a text file for saving or sharing. */
+    val saveFile: ((name: String, text: String) -> Unit)? get() = null
+    /** Asks for the notification permission where the system wants one. */
+    fun askNotifications() = Unit
 }
 
 val LocalHost = staticCompositionLocalOf<PlatformHost> { error("PlatformHost not provided") }
@@ -29,6 +35,9 @@ enum class PlayerKey { TOGGLE, SEEK_BACK, SEEK_FORWARD, FULLSCREEN, EXIT }
 class EmbedController {
     internal var exec: ((String) -> Unit)? = null
     fun run(js: String) { exec?.invoke(js) }
+
+    /** Called on the main thread when the source cannot play (page, network or media error). */
+    var onFailure: ((String) -> Unit)? = null
 }
 
 @Composable
@@ -43,6 +52,9 @@ expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)
 @Composable
 expect fun PlatformEmbedPlayer(
     url: String,
+    /** Plain media stream instead of a web player. */
+    native: Boolean,
+    startSeconds: Long,
     lockHost: String?,
     controller: EmbedController,
     onMessage: (String) -> Unit,
