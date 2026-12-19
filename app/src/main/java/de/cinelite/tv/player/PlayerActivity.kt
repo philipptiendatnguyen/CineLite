@@ -235,12 +235,13 @@ class PlayerActivity : ComponentActivity() {
 
     private fun startWeb(url: String) {
         releaseNative()
-        val w = web ?: (WarmWeb.take(this) ?: WebView(this).also { it.applyPlayerSettings() }).also { v ->
+        val w = web ?: WebView(this).also { v ->
             // Timers are stopped for the whole process when a film is left.
             v.resumeTimers()
             // Focusable so a forwarded tap can start playback; the remote's keys never reach the page.
             v.isFocusable = true
             v.isFocusableInTouchMode = true
+            v.applyPlayerSettings()
             v.addJavascriptInterface(ProgressBridge(), PlayerJs.ANDROID_NAME)
             v.installBridge(PlayerJs.bridge(PlayerJs.SEND_ANDROID))
             v.webChromeClient = PlayerChromeClient(::showCustom, ::hideCustom) { lastConsoleError = it }
@@ -251,7 +252,7 @@ class PlayerActivity : ComponentActivity() {
         w.webViewClient = ShieldWebClient(
             lockHost = session.lockHost(),
             bridgeJs = PlayerJs.bridge(PlayerJs.SEND_ANDROID),
-            onPageLoaded = { hud.loading = false; opened?.let { core.router.markPlainPage(it.source.id) }; armWatchdog() },
+            onPageLoaded = { hud.loading = false; armWatchdog() },
             onMainFrameError = { reason -> fail(reason) },
             onRendererGone = ::onRendererGone
         )
@@ -262,7 +263,7 @@ class PlayerActivity : ComponentActivity() {
         val limit = if (session.canFailover) SWITCH_MS else LOAD_MS
         main.postDelayed({ if (route === opened && pageLoadedAt == 0L && lastEventAt == 0L && hud.error == null) fail("Keine Antwort nach ${limit / 1000} s") }, limit)
         // An address that turns out to be a plain stream plays natively instead.
-        if (opened == null || !core.router.isPlainPage(opened.source.id)) ui.launch {
+        ui.launch {
             val stream = StreamProbe.resolve(core.http, url) ?: return@launch
             if (!isDestroyed && route === opened && exo == null) startNative(stream)
         }

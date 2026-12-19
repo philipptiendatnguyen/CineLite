@@ -94,6 +94,8 @@ class RouterTest {
     // Real time: the virtual clock of runTest would jump over the router's own time-out.
     private val scope = CoroutineScope(Job() + Dispatchers.Default)
 
+    private fun realTime(block: suspend CoroutineScope.() -> Unit) = runTest { withContext(Dispatchers.Default, block) }
+
     private fun src(id: String, kind: String = SourceKind.EMBED, host: String = id) =
         SourceConfig(id, id, kind, if (kind == SourceKind.DIRECT) "https://$host.example.org/{tmdb}.mp4" else "https://$host.example.org")
 
@@ -107,7 +109,7 @@ class RouterTest {
     })
 
     @Test
-    fun skipsDeadSourcesAndReportsHealth() = runTest {
+    fun skipsDeadSourcesAndReportsHealth() = realTime {
         val r = SourceRouter(http("b", "c"), scope, { listOf(src("a"), src("b"), src("c")) }, { null }, { EmbedOptions() })
         val first = assertNotNull(r.pick(PlayTarget(movie)))
         assertEquals("b", first.source.id)
@@ -118,7 +120,7 @@ class RouterTest {
     }
 
     @Test
-    fun directFilesPlayNatively() = runTest {
+    fun directFilesPlayNatively() = realTime {
         val r = SourceRouter(http("nas", "web"), scope, { listOf(src("nas", SourceKind.DIRECT), src("web")) }, { null }, { EmbedOptions() })
         val route = assertNotNull(r.pick(PlayTarget(movie)))
         assertTrue(route.native)
@@ -143,14 +145,14 @@ class RouterTest {
     }
 
     @Test
-    fun warmingFindsTheStreamBeforePlay() = runTest {
+    fun warmingFindsTheStreamBeforePlay() = realTime {
         val t = PlayTarget(movie)
         val r = SourceRouter(http("nas"), scope, { listOf(src("nas", SourceKind.DIRECT), src("web")) }, { null }, { EmbedOptions() })
         assertNull(r.immediate(t))
         r.warm(t)
         r.health.first { it["nas"] is SourceHealth.Up }
         // The address is stored right after the health changes.
-        withContext(Dispatchers.Default) { withTimeout(2_000) { while (r.immediate(t) == null) delay(5) } }
+        withTimeout(2_000) { while (r.immediate(t) == null) delay(5) }
         assertTrue(assertNotNull(r.immediate(t)).native)
     }
 

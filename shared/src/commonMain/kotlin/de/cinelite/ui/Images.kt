@@ -101,7 +101,7 @@ internal class Dissolve(private val w: Int, private val h: Int, private val comp
             val (x, y) = this.size.width to this.size.height
             drawRect(bg)
             picture()
-            if (!compact) drawRect(Brush.horizontalGradient(0f to wash.copy(alpha = 0.96f), 0.42f to wash.copy(alpha = 0.72f), 1f to Color.Transparent, startX = 0f, endX = x * 0.74f))
+            if (!compact) drawRect(Brush.horizontalGradient(0f to wash.copy(alpha = 0.97f), 0.5f to wash.copy(alpha = 0.82f), 0.72f to wash.copy(alpha = 0.6f), 1f to Color.Transparent, startX = 0f, endX = x * 0.84f))
             drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.55f to bg.copy(alpha = 0.86f), 0.85f to bg, startY = y * 0.34f, endY = y), Offset(0f, y * 0.34f), Size(x, y))
             drawRect(Brush.verticalGradient(listOf(wash.copy(alpha = 0.7f), Color.Transparent), endY = y * 0.24f), size = Size(x, y * 0.24f))
         }
@@ -128,18 +128,19 @@ fun Backdrop(url: String?, modifier: Modifier, widthPx: Int, heightPx: Int, comp
     val scope = rememberCoroutineScope()
     val slides = remember { Slides() }
     LaunchedEffect(url, widthPx, heightPx, compact) {
-        val image = (SingletonImageLoader.get(ctx).execute(backdropRequest(ctx, url ?: return@LaunchedEffect, widthPx, heightPx, compact)) as? SuccessResult)?.image ?: return@LaunchedEffect
+        // No picture, or none to be had: fade to the canvas instead of keeping the previous title's.
+        val image = url?.let { (SingletonImageLoader.get(ctx).execute(backdropRequest(ctx, it, widthPx, heightPx, compact)) as? SuccessResult)?.image }
         scope.launch {
             slides.fade.snapTo(0f)
             slides.old = slides.now
-            slides.now = image.asPainter(ctx)
+            slides.now = image?.asPainter(ctx)
             slides.fade.animateTo(1f, Tokens.Motion.fade)
             slides.old = null
         }
     }
     Spacer(modifier.drawBehind {
         val f = slides.fade.value
-        slides.old?.run { if (f < 1f) draw(size) }
+        slides.old?.run { if (f < 1f) draw(size, alpha = if (slides.now == null) 1f - f else 1f) }
         slides.now?.run { draw(size, alpha = f) }
     })
 }

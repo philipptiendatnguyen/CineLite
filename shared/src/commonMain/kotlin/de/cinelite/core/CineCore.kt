@@ -51,15 +51,6 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
     fun hub(id: HubId): HubStore = hubStores.getValue(id).value
     fun preload() = HubId.entries.forEach { hub(it) }
 
-    /** Set by the app: gets the platform's player ready for a web address. */
-    var warmPlayer: ((String) -> Unit)? = null
-
-    /** Someone is about to press Play: checks the sources and warms the player, all in the background. */
-    fun prepare(t: PlayTarget) {
-        router.warm(t)
-        router.immediate(t)?.takeIf { !it.native }?.let { warmPlayer?.invoke(it.url) }
-    }
-
     fun selectProfile(id: String) {
         library.selectProfile(id)
         settings.update { it.copy(activeProfile = id) }

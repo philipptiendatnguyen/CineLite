@@ -47,10 +47,12 @@ import kotlinx.coroutines.delay
 /** Year, length and rating of a title; the length arrives once the title has been in focus for a moment. */
 @Composable
 fun rememberFacts(core: CineCore, m: Media): List<String> {
-    val length by produceState<String?>(if (m.runtime > 0) runtimeText(m.runtime) else null, m.key) {
-        if (value != null) return@produceState
+    // Not produceState: it keeps the value of the previous title when the key changes.
+    var length by remember(m.key) { mutableStateOf(if (m.runtime > 0) runtimeText(m.runtime) else null) }
+    LaunchedEffect(m.key) {
+        if (length != null) return@LaunchedEffect
         delay(Tokens.Motion.SETTLE_MS)
-        value = if (m.type == "movie") core.repo.movie(m.id).getOrNull()?.runtime?.takeIf { it > 0 }?.let(::runtimeText)
+        length = if (m.type == "movie") core.repo.movie(m.id).getOrNull()?.runtime?.takeIf { it > 0 }?.let(::runtimeText)
         else core.repo.tv(m.id).getOrNull()?.numberOfSeasons?.takeIf { it > 0 }?.let { if (it == 1) "1 Staffel" else "$it Staffeln" }
     }
     return listOfNotNull(m.year.ifEmpty { null }, length, if (m.rating > 0) ratingText(m.rating) else null)

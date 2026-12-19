@@ -37,7 +37,10 @@ kotlin {
         iosMain.configure { kotlin.srcDir("src/skiaCommon/kotlin") }
         // src/serif/font holds the one bundled font (SIL Open Font License, see shared/licenses).
         getByName("desktopMain").resources.srcDir("src/serif")
-        getByName("desktopTest").dependencies { implementation("com.google.zxing:core:3.5.4") }
+        getByName("desktopTest").dependencies {
+            implementation("com.google.zxing:core:3.5.4")
+            implementation(compose.desktop.currentOs) // draws the page in the focus test
+        }
         commonMain.dependencies {
             api(compose.runtime)
             api(compose.foundation)

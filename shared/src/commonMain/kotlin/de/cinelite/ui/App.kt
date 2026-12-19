@@ -50,7 +50,9 @@ import de.cinelite.core.HubId
 import de.cinelite.core.PartySync
 import de.cinelite.core.PlayTarget
 import de.cinelite.core.nowMillis
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** Root of the touch / desktop UI (Android phones and tablets, iOS, Windows, macOS). */
 @Composable
@@ -98,6 +100,8 @@ fun Gate(core: CineCore, link: Pair<String, String>?, content: @Composable () ->
     var hasKey by remember { mutableStateOf(core.ready()) }
     var asked by remember { mutableStateOf(!core.settings.value.askProfile || core.library.doc.value.profiles.count { !it.value.deleted } < 2) }
     var offered by remember(link) { mutableStateOf(link) }
+    // The remembered answer may be wrong, for example after the key file was lost.
+    LaunchedEffect(Unit) { if (hasKey) hasKey = withContext(Dispatchers.Default) { core.verifyKey() } }
     when {
         !hasKey || offered != null -> {
             PlatformBackHandler(hasKey) { offered = null }
@@ -233,7 +237,7 @@ private fun NavDivider() = Box(Modifier.padding(horizontal = 6.dp).size(1.dp, 18
 private fun NavStatus() {
     val host = LocalHost.current
     val now by produceState(host.clock()) { while (value != null) { delay(60_000 - nowMillis() % 60_000); value = host.clock() } }
-    Text(listOfNotNull(now, host.displayFormat).joinToString("  ·  "), style = Txt.Meta, color = Obsidian.Dim, maxLines = 1, softWrap = false)
+    Text(listOfNotNull(now, host.displayFormat).joinToString("  ·  "), style = Txt.Meta, maxLines = 1, softWrap = false)
 }
 
 /** Current page: ivory with a gold line on the edge of the bar. Focus: ivory frame. */

@@ -27,6 +27,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalFocusManager
@@ -151,17 +157,24 @@ fun SearchScreen(core: CineCore, nav: Navigator, focus: FocusRequester) {
     FirstControl(focus)
     val fm = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    // On TV the field is read-only until OK: a keyboard opened by focus alone catches UP and DOWN and is a trap.
+    var typing by remember { mutableStateOf(!ui.tv) }
     Column(Modifier.fillMaxSize().padding(top = ui.top)) {
         OutlinedTextField(
             value = model.query, onValueChange = { model.query = it },
             placeholder = { Text("Titel suchen", style = Txt.Body, color = Obsidian.Dim) },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Obsidian.Sub) },
             trailingIcon = { if (model.query.isNotEmpty() && !ui.tv) Pill(null, { model.query = "" }, Icons.Filled.Close, label = "Leeren") },
-            singleLine = true, shape = PillShape, colors = fieldColors(), textStyle = Txt.Section,
-            // On TV the keyboard opens with OK: opened by focus alone it catches UP and DOWN and the field becomes a trap.
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false, showKeyboardOnFocus = !ui.tv),
+            singleLine = true, readOnly = !typing, shape = PillShape, colors = fieldColors(), textStyle = Txt.Section,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (ui.tv) fm.moveFocus(FocusDirection.Down) else fm.clearFocus() }),
             modifier = Modifier.padding(horizontal = ui.side).fillMaxWidth().focusRequester(focus).remoteLeavesField()
+                .onFocusChanged { if (ui.tv && !it.isFocused) typing = false }
+                .onPreviewKeyEvent { e ->
+                    val open = e.key == Key.DirectionCenter || e.key == Key.Enter && !typing
+                    if (open && e.type == KeyEventType.KeyUp) { typing = true; keyboard?.show() }
+                    open
+                }
         )
         PosterGrid("grid|search", top = 20.dp) {
             when {

@@ -50,8 +50,8 @@ val LocalFocusGroup = staticCompositionLocalOf<FocusGroup?> { null }
 
 /**
  * The way from the top bar into the page below it. Every item of the bar points DOWN at [entry]; from there the
- * focus goes to the control that was left last, or to the first one the page has named. A geometric search
- * cannot do this: lists and settings fill the whole screen behind the bar, so nothing lies "below" it.
+ * focus goes to the first control the page has named, or to the first visible one if that is scrolled away. A
+ * grid restores its last card itself. A geometric search cannot do this: lists and settings fill the whole screen behind the bar, so nothing lies "below" it.
  */
 @Stable
 class PageFocus {
@@ -62,11 +62,7 @@ class PageFocus {
 val LocalPageFocus = staticCompositionLocalOf<PageFocus?> { null }
 
 fun Modifier.pageFocus(p: PageFocus): Modifier = focusRequester(p.entry).focusProperties {
-    onExit = { runCatching { p.entry.saveFocusedChild() } }
-    onEnter = {
-        if (requestedFocusDirection == FocusDirection.Down && !runCatching { p.entry.restoreFocusedChild() }.getOrDefault(false))
-            p.first?.let { runCatching { it.requestFocus() } }
-    }
+    onEnter = { if (requestedFocusDirection == FocusDirection.Down) p.first?.let { runCatching { it.requestFocus() } } }
 }.focusGroup()
 
 /** Names [fr] as the first control of the current page. */

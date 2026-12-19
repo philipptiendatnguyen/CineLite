@@ -223,7 +223,7 @@ class DetailModel(private val core: CineCore, private val scope: CoroutineScope,
         loading = true; error = null
         // Everything Play will need runs alongside the page itself: sources, player, and the list of episodes.
         val resume = resumeTarget(core, media)
-        core.prepare(resume)
+        core.router.warm(resume)
         if (media.type == "tv") scope.launch { core.repo.season(media.id, resume.season) }
         scope.launch {
             val m = media

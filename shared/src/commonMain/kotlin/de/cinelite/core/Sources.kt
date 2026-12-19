@@ -133,7 +133,6 @@ class SourceRouter(
     private val checked = MutableStateFlow<Map<String, Long>>(emptyMap())
     /** Stream addresses found during this session. */
     private val streams = MutableStateFlow<Map<String, Route>>(emptyMap())
-    private val plain = MutableStateFlow<Set<String>>(emptySet())
 
     fun enabled(): List<SourceConfig> = sources().filter { it.enabled }
 
@@ -161,10 +160,6 @@ class SourceRouter(
         if (list.size == 1 && list[0].kind == SourceKind.EMBED) return
         list.filterNot { fresh(it, t) || _health.value[it.id] == SourceHealth.Checking }.forEach { s -> scope.launch { check(s, t) } }
     }
-
-    /** A web player that answered with an ordinary page once needs no second look for a hidden stream. */
-    fun isPlainPage(id: String): Boolean = id in plain.value
-    fun markPlainPage(id: String) = plain.update { it + id }
 
     suspend fun pick(t: PlayTarget, skip: Set<String> = emptySet()): Route? {
         val list = candidates(t, skip)
@@ -206,7 +201,7 @@ class SourceRouter(
                         val r = StreamProbe.inspect(http, base.url)
                         // 401/403 usually means "browsers only", which is what the web view is.
                         if (!r.ok && r.status !in 401..403) throw SyncException(r.reason)
-                        if (r.stream != null) Route(s, r.stream, native = true, latencyMs = null) else base.also { if (r.ok) plain.update { it + s.id } }
+                        if (r.stream != null) Route(s, r.stream, native = true, latencyMs = null) else base
                     }
                 }
             }

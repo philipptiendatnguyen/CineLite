@@ -217,7 +217,7 @@ private fun SpotlightEffects(core: CineCore, hero: List<Media>, spot: Spotlight)
             if (!rows) hero.getOrNull((hero.indexOfFirst { it.key == m.key } + 1) % hero.size)?.backdropHiUrl
                 ?.let { SingletonImageLoader.get(ctx).enqueue(backdropRequest(ctx, it, BACKDROP_W, BACKDROP_H)) }
             delay(INTENT_MS)
-            if (rows || !ready) { ready = true; core.prepare(resumeTarget(core, m)) }
+            if (rows || !ready) { ready = true; core.router.warm(resumeTarget(core, m)) }
         }
     }
     // Nobody is browsing: let the hero titles take turns.
@@ -253,7 +253,7 @@ private fun SpotInfo(core: CineCore, spot: Spotlight) {
     val fade = remember { Animatable(1f) }
     LaunchedEffect(m.key) { fade.snapTo(0f); fade.animateTo(1f, tween(220)) }
     Column(
-        Modifier.padding(start = ui.side, top = ui.top - 8.dp).width(540.dp).height(140.dp)
+        Modifier.padding(start = ui.side, top = ui.top - 8.dp).width(520.dp).height(140.dp)
             .graphicsLayer { alpha = fade.value; compositingStrategy = CompositingStrategy.ModulateAlpha },
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)
     ) {

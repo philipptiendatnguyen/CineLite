@@ -107,7 +107,7 @@ private fun TvShell(core: CineCore, nav: Navigator, onExit: () -> Unit) {
         Box(Modifier.fillMaxSize()) {
             ScreenHost(core, nav, searchFocus) { hub -> TvHub(core, hub, nav, focus) }
             if (nav.stack.isEmpty()) {
-                if (nav.tab !is Screen.Hub) Box(Modifier.fillMaxWidth().height(110.dp).background(NavScrim))
+                if (nav.tab !is Screen.Hub) Box(Modifier.fillMaxWidth().height(96.dp).background(NavScrim))
                 TvNav(nav, focus) { s -> if (s == nav.tab) fm.moveFocus(FocusDirection.Down) else if (s == Screen.Profiles) nav.push(s) else nav.selectTab(s) }
             }
         }
@@ -129,11 +129,11 @@ private fun TvShell(core: CineCore, nav: Navigator, onExit: () -> Unit) {
     if (exitAsk) ConfirmSheet("CineLite beenden?", "Du kannst jederzeit dort weiterschauen, wo du aufgehört hast.", "Beenden", { exitAsk = false }, onExit)
 }
 
-private val NavScrim = Brush.verticalGradient(listOf(Obsidian.Bg, Obsidian.Bg.copy(alpha = 0.85f), Color.Transparent))
+private val NavScrim = Brush.verticalGradient(0f to Obsidian.Bg, 0.76f to Obsidian.Bg, 1f to Color.Transparent)
 
 /**
  * UP from the top of any page lands on the current tab. From every item DOWN goes to [PageFocus.entry], the
- * last or first control of the page, wherever that lies on screen; LEFT and RIGHT stop at the ends.
+ * first control of the page, wherever that lies on screen; LEFT and RIGHT stop at the ends.
  */
 @Composable
 private fun TvNav(nav: Navigator, focus: TvFocus, onTab: (Screen) -> Unit) {

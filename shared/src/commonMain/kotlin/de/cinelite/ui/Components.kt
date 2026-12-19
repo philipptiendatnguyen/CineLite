@@ -408,7 +408,7 @@ fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifier, onCl
 fun ChipRow(content: @Composable () -> Unit) {
     val gap = Arrangement.spacedBy(8.dp)
     if (LocalUi.current.compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = gap) { content() }
-    else FlowRow(horizontalArrangement = gap, verticalArrangement = gap) { content() }
+    else FlowRow(horizontalArrangement = gap, verticalArrangement = gap, itemVerticalAlignment = Alignment.CenterVertically) { content() }
 }
 
 @Composable
