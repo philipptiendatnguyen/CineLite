@@ -45,16 +45,16 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
     /** Picks a source for the current title/episode. Null when no source is configured or none works. */
     suspend fun open(): Route? = core.router.pick(here(), failed).also { route = it }
 
-    /** The route that needs no check (single web player), so playback starts without any delay. */
+    /** The route that needs no check, so playback starts without any delay. */
     fun openNow(): Route? = core.router.immediate(here(), failed)?.also { route = it }
 
     val canFailover: Boolean get() = core.router.enabled().any { it.id !in failed && it.id != route?.source?.id }
 
     /** Gives up on the current source and continues on the next one at the same position. */
     suspend fun failover(reason: String): Route? {
-        route?.source?.id?.let { failed += it; core.router.markDown(it, reason) }
+        route?.source?.id?.let { failed += it; core.router.markDown(it, reason, here()) }
         target = target.copy(startSeconds = position)
-        return open()
+        return openNow() ?: open()
     }
 
     fun lockHost(): String? = route?.takeIf { !it.native }?.source?.url?.let { Embed.lockHost(it) }

@@ -18,6 +18,8 @@ data class DeviceConfig(
     val uiMode: String = "auto",
     val legacyImported: Boolean = false,
     val deviceId: String = "",
+    /** A TMDB key is stored (the key itself stays in [SecureStore]). */
+    val hasKey: Boolean = false,
     val activeProfile: String = Profiles.MAIN,
     /** Ask "Wer schaut?" on start; only does so when a second profile is in use. */
     val askProfile: Boolean = true,

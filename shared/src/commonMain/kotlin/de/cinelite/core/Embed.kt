@@ -20,7 +20,7 @@ data class PlayTarget(
 }
 
 data class EmbedOptions(
-    val color: String = "FF3B4E",
+    val color: String = "D4A86A",
     val autoplay: Boolean = true,
     val nextEpisode: Boolean = true,
     val episodeSelector: Boolean = true,

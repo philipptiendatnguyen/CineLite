@@ -72,7 +72,7 @@ fun SettingsScreen(core: CineCore, nav: Navigator) {
                     SettingsId.SYNC -> statusText(status, cfg.lastSyncedAt)
                     SettingsId.BACKUPS -> "Die letzten ${SnapshotStore.KEEP} Stände"
                     SettingsId.ACCOUNTS -> listOfNotNull(if (core.trackers.trakt.linked) "Trakt verbunden" else null, if (core.trackers.aniList.linked) "AniList verbunden" else null).joinToString(", ").ifEmpty { "Nicht verbunden" }
-                    SettingsId.TMDB -> if (core.tmdbKey() != null) "Gespeichert" else "Fehlt"
+                    SettingsId.TMDB -> if (cfg.hasKey) "Gespeichert" else "Fehlt"
                     SettingsId.SETUP -> "Gerätecode, Handy, Konfigurationsdatei"
                     SettingsId.DEVICE -> "CineLite ${host.versionName}"
                 }
@@ -110,7 +110,7 @@ private fun SourcesPage(core: CineCore) {
     val list by core.sources.flow.collectAsState(core.sources.list())
     val health by core.router.health.collectAsState()
     var edit by remember { mutableStateOf<SourceConfig?>(null) }
-    Text("CineLite bringt keine Filme mit. Trage hier ein, woher sie kommen. Die oberste erreichbare Quelle spielt, fällt sie aus, übernimmt die nächste.", style = Txt.Body)
+    Text("Die oberste erreichbare Quelle spielt. Fällt sie aus, übernimmt die nächste.", style = Txt.Body)
     Column {
         list.forEachIndexed { i, s ->
             SettingRow(
@@ -183,7 +183,7 @@ private fun PlaybackPage(core: CineCore) {
         SettingRow("Intro überspringen anbieten", "Genaue Zeiten für Anime, sonst ein fester Sprung", checked = cfg.skipIntro) { core.settings.update { it.copy(skipIntro = !it.skipIntro) } }
     }
     if (cfg.skipIntro) Stepper("Fester Sprung", cfg.manualSkipSeconds, 30..150, 5, " s") { v -> core.settings.update { it.copy(manualSkipSeconds = v) } }
-    Text("Akzentfarbe", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+    SectionTitle("Akzentfarbe", Modifier.padding(top = 12.dp))
     val accent by core.accentFlow.collectAsState(core.accentHex())
     AccentRow(accent) { core.library.setPref(PrefKeys.ACCENT_COLOR, it) }
     if (core.library.activeProfileNow().accent != null) Text("Dieses Profil hat eine eigene Farbe, die Vorrang hat.", style = Txt.Meta, color = Obsidian.Dim)
@@ -194,10 +194,10 @@ private fun PicturePage(core: CineCore) {
     val ui = LocalUi.current
     val cfg by core.settings.config.collectAsState()
     var frame by remember { mutableStateOf(false) }
-    Text("Für den Abend: dunkleres und wärmeres Bild. Gilt nur auf diesem Gerät.", style = Txt.Body)
+    Text("Gilt nur auf diesem Gerät.", style = Txt.Body)
     Stepper("Abdunkeln", cfg.dim, 0..70, 10, " %", Modifier.firstFocus()) { v -> core.settings.update { it.copy(dim = v) } }
     Stepper("Wärme", cfg.warm, 0..60, 10, " %") { v -> core.settings.update { it.copy(warm = v) } }
-    Text("Ton", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+    SectionTitle("Ton", Modifier.padding(top = 12.dp))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(NightAudio.OFF, NightAudio.NIGHT, NightAudio.DIALOGUE).forEach { m -> Choice(NightAudio.label(m), cfg.nightAudio == m) { core.settings.update { it.copy(nightAudio = m) } } }
     }
@@ -222,7 +222,7 @@ private fun SyncPage(core: CineCore, nav: Navigator) {
     val live by core.sync.live.collectAsState()
     var msg by remember(cfg.syncBackend) { mutableStateOf<String?>(null) }
     val gap = Arrangement.spacedBy(10.dp)
-    Text("Profile, Watchlist, Verlauf, Fortschritt und Quellen auf allen Geräten gleich halten.", style = Txt.Body)
+
     FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
         listOf(SyncBackendKind.OFF to "Aus", SyncBackendKind.SERVER to "Eigener Server", SyncBackendKind.GIST to "GitHub Gist").forEachIndexed { i, (k, l) ->
             Choice(l, cfg.syncBackend == k, if (i == 0) Modifier.firstFocus() else Modifier) { core.settings.update { it.copy(syncBackend = k) }; core.sync.refreshConfig() }
@@ -270,7 +270,7 @@ private fun BackupPage(core: CineCore) {
     val remote by produceState(emptyList<Long>()) { value = core.sync.serverSnapshots() }
     var confirm by remember { mutableStateOf<Pair<Long, suspend () -> SyncDoc?>?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }
-    Text("CineLite merkt sich die letzten Stände deiner Bibliothek. Nach dem Zurückholen ist der jetzige Stand selbst ein Sicherungspunkt.", style = Txt.Body)
+    Text("Beim Zurückholen wird der jetzige Stand selbst gesichert.", style = Txt.Body)
     msg?.let { Text(it, style = Txt.Section) }
     if (local.isEmpty()) Text("Noch keine. Der erste entsteht mit der nächsten Änderung.", style = Txt.Body)
     Column {
@@ -279,7 +279,7 @@ private fun BackupPage(core: CineCore) {
         }
     }
     if (remote.isNotEmpty()) {
-        Text("Auf dem Sync-Server", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+        SectionTitle("Auf dem Sync-Server", Modifier.padding(top = 12.dp))
         Column { remote.forEach { id -> SettingRow(relativeTime(id), "Server") { confirm = id to { core.sync.serverSnapshot(id) } } } }
     }
     confirm?.let { (at, load) ->
@@ -306,7 +306,7 @@ private fun AccountsPage(core: CineCore, nav: Navigator) {
     suspend fun guard(block: suspend () -> Unit) = try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { msg = maskSecrets(e.message ?: "Verbindung fehlgeschlagen.") }
 
     key(tick) {
-        Text("Trakt", style = Txt.Section)
+        SectionTitle("Trakt")
         if (trakt.linked) Pill("Trakt trennen", { trakt.logout(); tick++ }, modifier = Modifier.firstFocus())
         else {
             var id by remember { mutableStateOf("") }
@@ -340,7 +340,7 @@ private fun AccountsPage(core: CineCore, nav: Navigator) {
             }
         }
 
-        Text("AniList", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+        SectionTitle("AniList", Modifier.padding(top = 12.dp))
         if (ani.linked) Pill("AniList trennen", { core.secrets.set(Secrets.ANILIST_TOKEN, null); tick++ })
         else {
             var id by remember { mutableStateOf(core.secrets.get(Secrets.ANILIST_ID).orEmpty()) }
@@ -366,7 +366,7 @@ private fun AccountsPage(core: CineCore, nav: Navigator) {
     }
     (msg ?: message)?.let { Text(it, style = Txt.Body) }
 
-    Text("Letterboxd", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+    SectionTitle("Letterboxd", Modifier.padding(top = 12.dp))
     Text("Einmaliger Import aus dem Letterboxd-Export: watched.csv, watchlist.csv, ratings.csv. Vor dem Übernehmen siehst du alle Treffer.", style = Txt.Body)
     val pick = host.pickFiles
     if (pick != null && !ui.tv) Pill("CSV-Dateien wählen", { pick { files -> if (files.isNotEmpty()) nav.push(Screen.Letterboxd(files)) } })
@@ -379,7 +379,7 @@ private fun TmdbPage(core: CineCore) {
     var key by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    Text(if (core.tmdbKey() != null) "Ein Schlüssel ist gespeichert, verschlüsselt im Speicher des Systems." else "Es ist kein Schlüssel hinterlegt.", style = Txt.Body)
+    Text(if (core.ready()) "Ein Schlüssel ist gespeichert, verschlüsselt im Speicher des Systems." else "Es ist kein Schlüssel hinterlegt.", style = Txt.Body)
     Field(key, { key = it; msg = null }, "Neuer Schlüssel (v3) oder Token (v4)", secret = true, modifier = Modifier.firstFocus())
     Pill(if (busy) "Wird geprüft …" else "Prüfen und speichern", {
         busy = true
@@ -397,7 +397,7 @@ private fun DevicePage(core: CineCore) {
     val cfg by core.settings.config.collectAsState()
     SettingRow("Auf neue Folgen hinweisen", "Für Serien, die du schaust oder gemerkt hast", Modifier.firstFocus(), cfg.episodeAlerts) { core.settings.update { it.copy(episodeAlerts = !it.episodeAlerts) }; if (cfg.episodeAlerts.not()) host.askNotifications() }
     host.uiModeSwitch?.let { switch ->
-        Text("Bedienung", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+        SectionTitle("Bedienung", Modifier.padding(top = 12.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("auto" to "Automatisch", "tv" to "Fernbedienung", "touch" to "Touch").forEach { (k, l) -> Choice(l, cfg.uiMode == k) { core.settings.update { it.copy(uiMode = k) }; switch(k) } }
         }

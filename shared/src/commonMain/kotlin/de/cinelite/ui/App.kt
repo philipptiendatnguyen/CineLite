@@ -5,25 +5,33 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -42,6 +50,7 @@ import de.cinelite.core.HubId
 import de.cinelite.core.PartySync
 import de.cinelite.core.PlayTarget
 import de.cinelite.core.nowMillis
+import kotlinx.coroutines.delay
 
 /** Root of the touch / desktop UI (Android phones and tablets, iOS, Windows, macOS). */
 @Composable
@@ -68,13 +77,14 @@ fun CineLiteApp(core: CineCore, host: PlatformHost, link: Pair<String, String>? 
 
 /** Theme, services and the evening dimmer, shared by the touch, desktop and TV roots. */
 @Composable
-fun CineRoot(core: CineCore, host: PlatformHost, content: @Composable () -> Unit) {
+fun CineRoot(core: CineCore, host: PlatformHost, paint: Boolean = true, content: @Composable () -> Unit) {
     val accent by core.accentFlow.collectAsState(core.accentHex())
     val fresh by core.episodes.fresh.collectAsState()
     val cfg by core.settings.config.collectAsState()
     CineTheme(accentColor(accent)) {
-        CompositionLocalProvider(LocalHost provides host, LocalFresh provides fresh.keys) {
-            Surface(color = Obsidian.Bg, modifier = Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalHost provides host, LocalFresh provides fresh.keys, LocalContentColor provides Obsidian.Text) {
+            // Android TV passes paint = false: its window is the canvas already, and painting it twice costs a full screen of pixels.
+            Box(Modifier.fillMaxSize().then(if (paint) Modifier.background(Obsidian.Bg) else Modifier)) {
                 content()
                 DimOverlay(cfg.dim, cfg.warm)
             }
@@ -85,7 +95,7 @@ fun CineRoot(core: CineCore, host: PlatformHost, content: @Composable () -> Unit
 /** Setup first, then "Wer schaut?", then the app. */
 @Composable
 fun Gate(core: CineCore, link: Pair<String, String>?, content: @Composable () -> Unit) {
-    var hasKey by remember { mutableStateOf(core.tmdbKey() != null) }
+    var hasKey by remember { mutableStateOf(core.ready()) }
     var asked by remember { mutableStateOf(!core.settings.value.askProfile || core.library.doc.value.profiles.count { !it.value.deleted } < 2) }
     var offered by remember(link) { mutableStateOf(link) }
     when {
@@ -121,10 +131,14 @@ fun ScreenHost(core: CineCore, nav: Navigator, searchFocus: FocusRequester, hub:
         return
     }
     key(s.id) {
-        val alpha = remember { Animatable(0f) }
+        val page = remember { PageFocus() }
+        SideEffect { nav.page = page }
+        // On TV the page is simply there; a fade would put the whole screen through an off-screen layer.
+        val tv = LocalUi.current.tv
+        val alpha = remember { Animatable(if (tv) 1f else 0f) }
         LaunchedEffect(Unit) { alpha.animateTo(1f, Tokens.Motion.fade) }
-        Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }) {
-            holder.SaveableStateProvider(s.id) {
+        Box(Modifier.fillMaxSize().then(if (tv) Modifier.pageFocus(page) else Modifier.graphicsLayer { this.alpha = alpha.value })) {
+            CompositionLocalProvider(LocalPageFocus provides page) { holder.SaveableStateProvider(s.id) {
                 when (s) {
                     is Screen.Hub -> hub(s.hub)
                     Screen.Categories -> BrowseScreen(core, s, "Kategorien", BrowseFilter("movie"), editable = true, nav)
@@ -142,7 +156,7 @@ fun ScreenHost(core: CineCore, nav: Navigator, searchFocus: FocusRequester, hub:
                     is Screen.Letterboxd -> LetterboxdScreen(core, s.files, nav)
                     is Screen.Player -> Unit
                 }
-            }
+            } }
         }
     }
 }
@@ -155,7 +169,7 @@ private fun Shell(core: CineCore, nav: Navigator) {
     PlatformBackHandler(nav.canGoBack && !inPlayer) { nav.back() }
     FollowParty(core, nav)
     CompositionLocalProvider(LocalNav provides nav) {
-        Box(Modifier.fillMaxSize().background(Obsidian.Bg).onPreviewKeyEvent { e ->
+        Box(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
             if (e.type != KeyEventType.KeyDown || nav.current is Screen.Player) return@onPreviewKeyEvent false
             when {
                 e.key == Key.F && (e.isCtrlPressed || e.isMetaPressed) -> { nav.selectTab(Screen.Search); true }
@@ -180,41 +194,76 @@ private fun Shell(core: CineCore, nav: Navigator) {
 }
 
 @Composable
-fun Wordmark() = Text("CineLite", style = Txt.Section)
+fun Wordmark() = Text("CINELITE", style = Txt.Wordmark, maxLines = 1, softWrap = false)
 
 private val TopFade = Brush.verticalGradient(listOf(Obsidian.Bg.copy(alpha = 0.9f), Color.Transparent))
 
 @Composable
-private fun TopNav(nav: Navigator, modifier: Modifier) {
-    Row(
-        modifier.fillMaxWidth().background(TopFade)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(horizontal = 48.dp, vertical = 18.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Wordmark()
-        Spacer(Modifier.width(24.dp))
-        Tabs.forEach { t ->
-            val icon = when (t.screen) { Screen.Search -> Icons.Filled.Search; Screen.Settings -> Icons.Filled.Settings; else -> null }
-            if (t.screen == Screen.Search) Spacer(Modifier.weight(1f))
-            NavTab(t.label, icon, nav.tab == t.screen) { nav.selectTab(t.screen) }
+private fun TopNav(nav: Navigator, modifier: Modifier) = BoxWithConstraints(
+    modifier.fillMaxWidth().background(TopFade)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .padding(horizontal = 48.dp, vertical = 16.dp)
+) { NavBar(nav, sides = maxWidth >= 1000.dp, onOpen = { s -> if (s == Screen.Profiles) nav.push(s) else nav.selectTab(s) }) }
+
+/**
+ * Wordmark, one slim bar with every page in it, time and picture format. Shared by desktop and TV; the TV adds
+ * focus handling through [group] and [item].
+ */
+@Composable
+fun NavBar(nav: Navigator, sides: Boolean, group: Modifier = Modifier, item: (Screen) -> Modifier = { Modifier }, onOpen: (Screen) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { if (sides) Wordmark() }
+        Row(group.fillMaxHeight().glass(PillShape).padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            val tab = nav.tab
+            NavItem("Suche", Icons.Filled.Search, true, tab == Screen.Search, item(Screen.Search), field = true) { onOpen(Screen.Search) }
+            NavDivider()
+            Tabs.forEach { t -> if (t.screen != Screen.Search && t.screen != Screen.Settings) NavItem(t.label, null, true, tab == t.screen, item(t.screen)) { onOpen(t.screen) } }
+            NavDivider()
+            NavItem("Profile", Icons.Filled.Person, false, false, item(Screen.Profiles)) { onOpen(Screen.Profiles) }
+            NavItem("Einstellungen", Icons.Filled.Settings, false, tab == Screen.Settings, item(Screen.Settings)) { onOpen(Screen.Settings) }
         }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { if (sides) NavStatus() }
     }
 }
 
 @Composable
-private fun NavTab(label: String, icon: ImageVector?, selected: Boolean, onClick: () -> Unit) {
+private fun NavDivider() = Box(Modifier.padding(horizontal = 6.dp).size(1.dp, 18.dp).background(Obsidian.Border))
+
+@Composable
+private fun NavStatus() {
+    val host = LocalHost.current
+    val now by produceState(host.clock()) { while (value != null) { delay(60_000 - nowMillis() % 60_000); value = host.clock() } }
+    Text(listOfNotNull(now, host.displayFormat).joinToString("  ·  "), style = Txt.Meta, color = Obsidian.Dim, maxLines = 1, softWrap = false)
+}
+
+/** Current page: ivory with a gold line on the edge of the bar. Focus: ivory frame. */
+@Composable
+private fun NavItem(label: String, icon: ImageVector?, text: Boolean, selected: Boolean, modifier: Modifier, field: Boolean = false, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
-    val fg = if (selected) Obsidian.Bg else if (hovered) Obsidian.Text else Obsidian.Sub
-    Box(
-        Modifier.clip(PillShape).background(if (selected) Obsidian.Text else Color.Transparent, PillShape).hoverable(interaction)
-            .clickable(interaction, indication = null, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = if (icon != null) 10.dp else 13.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
+    val fg = if (selected || focused || hovered) Obsidian.Text else Obsidian.Sub
+    val accent = LocalAccent.current
+    Row(
+        modifier.fillMaxHeight().drawBehind {
+            val inset = Offset(1.5.dp.toPx(), 5.dp.toPx())
+            val box = Size(size.width - 2 * inset.x, size.height - 2 * inset.y)
+            val r = CornerRadius(box.height / 2)
+            if (field) drawRoundRect(Color(0x52000000), inset, box, r)
+            if (focused) {
+                drawRoundRect(Obsidian.Text, inset, box, r, alpha = 0.14f)
+                drawRoundRect(Obsidian.Text, inset, box, r, Stroke(Tokens.Motion.frame.toPx()))
+            }
+            if (selected) {
+                val pad = 10.dp.toPx()
+                drawRect(accent, Offset(pad, size.height - 2.dp.toPx()), Size(size.width - 2 * pad, 2.dp.toPx()))
+            }
+        }.hoverable(interaction).selectable(selected, interaction, indication = null, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (icon != null) Icon(icon, label, tint = fg, modifier = Modifier.size(20.dp))
-        else Text(label, style = Txt.Button, color = fg, maxLines = 1)
+        if (icon != null) Icon(icon, if (text) null else label, tint = fg, modifier = Modifier.size(17.dp))
+        if (text) Text(label, style = Txt.NavLabel, color = fg, maxLines = 1, softWrap = false)
     }
 }
 

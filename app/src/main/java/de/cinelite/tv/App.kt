@@ -10,9 +10,10 @@ import coil3.request.allowHardware
 import coil3.request.allowRgb565
 import de.cinelite.core.AndroidSecureStore
 import de.cinelite.core.CineCore
-import de.cinelite.core.HubId
+
 import de.cinelite.core.Media
 import de.cinelite.core.WatchProgress
+import de.cinelite.tv.player.WarmWeb
 import de.cinelite.ui.buildImageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,10 +30,17 @@ class App : Application(), SingletonImageLoader.Factory {
         // Key store, the saved home page and the one-time import stay off the main thread.
         core.scope.launch(Dispatchers.IO) {
             secure.warmUp()
+            core.verifyKey()
             importLegacyDatabase()
             EpisodeWorker.schedule(this@App)
         }
-        core.scope.launch(Dispatchers.IO) { core.hub(HubId.HOME) }
+        core.scope.launch(Dispatchers.IO) { core.preload() }
+        core.warmPlayer = { url -> WarmWeb.prepare(this, url) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) WarmWeb.drop()
     }
 
     // Caps for devices with 1-2 GB: pixels live in graphics memory, 15 % memory cache, 50 MB on disk, and at

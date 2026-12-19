@@ -9,7 +9,11 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -129,10 +133,48 @@ class RouterTest {
     }
 
     @Test
+    fun playNeverWaitsForAWebPlayerAndFailedOnesGoLast() {
+        val t = PlayTarget(movie)
+        val r = SourceRouter(http(), scope, { listOf(src("a"), src("b")) }, { null }, { EmbedOptions() })
+        assertEquals("a", r.immediate(t)?.source?.id)
+        r.markDown("a", "Zeitüberschreitung", t)
+        assertEquals("b", r.immediate(t)?.source?.id)
+        assertEquals("a", r.immediate(t, skip = setOf("b"))?.source?.id)
+    }
+
+    @Test
+    fun warmingFindsTheStreamBeforePlay() = runTest {
+        val t = PlayTarget(movie)
+        val r = SourceRouter(http("nas"), scope, { listOf(src("nas", SourceKind.DIRECT), src("web")) }, { null }, { EmbedOptions() })
+        assertNull(r.immediate(t))
+        r.warm(t)
+        r.health.first { it["nas"] is SourceHealth.Up }
+        // The address is stored right after the health changes.
+        withContext(Dispatchers.Default) { withTimeout(2_000) { while (r.immediate(t) == null) delay(5) } }
+        assertTrue(assertNotNull(r.immediate(t)).native)
+    }
+
+    @Test
     fun fillsTemplates() {
         assertEquals(
             "http://nas/tv/Thrones/S02E05-1399", fillTemplate("http://nas/{type}/{title}/S{s2}E{e2}-{tmdb}", PlayTarget(show, 2, 5))
         )
+    }
+}
+
+class LookTest {
+    @Test
+    fun theOldDefaultRedBecomesGoldButAChosenColourStays() {
+        assertEquals(CineCore.DEFAULT_ACCENT, CineCore.accentOf(null, "FF3B4E"))
+        assertEquals("86A3B8", CineCore.accentOf("#86a3b8", "FF3B4E"))
+        assertEquals("86A3B8", CineCore.accentOf("FF3B4E", "86A3B8"))
+    }
+
+    @Test
+    fun trailerPrefersGermanAndIgnoresOtherClips() {
+        assertNull(VideosDto(listOf(VideoDto("x", "YouTube", "Teaser"), VideoDto("y", "Vimeo", "Trailer"))).trailerUrl)
+        val v = VideosDto(listOf(VideoDto("en", "YouTube", "Trailer", true, "en"), VideoDto("de", "YouTube", "Trailer", false, "de")))
+        assertEquals("https://www.youtube.com/watch?v=de", v.trailerUrl)
     }
 }
 

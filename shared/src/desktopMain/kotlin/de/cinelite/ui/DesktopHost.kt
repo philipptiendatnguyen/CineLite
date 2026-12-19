@@ -50,6 +50,7 @@ class DesktopHost(private val window: WindowState, override val versionName: Str
     override fun isFullscreen(): Boolean = borderless != null || window.placement == WindowPlacement.Fullscreen
     override fun setPlayerMode(on: Boolean) = Unit
     override fun openExternal(url: String) = openInBrowser(url)
+    override fun clock(): String = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
 
     private fun dialog(title: String, mode: Int) = FileDialog(awtWindow as? Frame, title, mode)
 
@@ -69,7 +70,7 @@ private fun darkTitleBar(w: java.awt.Window) {
     runCatching {
         val set = Function.getFunction("dwmapi", "DwmSetWindowAttribute")
         val hwnd = WinDef.HWND(Native.getWindowPointer(w))
-        listOf(20 to 1, 35 to 0x0B0705).forEach { (attribute, value) -> set.invokeInt(arrayOf(hwnd, attribute, IntByReference(value), 4)) }
+        listOf(20 to 1, 35 to 0x090A0B).forEach { (attribute, value) -> set.invokeInt(arrayOf(hwnd, attribute, IntByReference(value), 4)) }
     }
 }
 

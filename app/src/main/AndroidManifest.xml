@@ -9,6 +9,14 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.faketouch" android:required="false" />
 
+    <!-- Trailers: shows the button only where an app can open the address. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <!-- allowBackup=false: a restored EncryptedSharedPreferences file without its Keystore key is unreadable. -->
     <application
         android:name=".App"

@@ -148,6 +148,7 @@ fun SearchScreen(core: CineCore, nav: Navigator, focus: FocusRequester) {
     val model = nav.model(Screen.Search) { SearchModel(core, core.uiScope) }
     LaunchedEffect(model) { snapshotFlow { model.query }.debounce(300).distinctUntilChanged().collect { model.search(it) } }
     LaunchedEffect(Unit) { if (FocusMemory.tag != "grid|search" && !FocusMemory.keepNavFocus) focus.requestFocusWhenReady() }
+    FirstControl(focus)
     val fm = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     Column(Modifier.fillMaxSize().padding(top = ui.top)) {
@@ -157,7 +158,8 @@ fun SearchScreen(core: CineCore, nav: Navigator, focus: FocusRequester) {
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Obsidian.Sub) },
             trailingIcon = { if (model.query.isNotEmpty() && !ui.tv) Pill(null, { model.query = "" }, Icons.Filled.Close, label = "Leeren") },
             singleLine = true, shape = PillShape, colors = fieldColors(), textStyle = Txt.Section,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+            // On TV the keyboard opens with OK: opened by focus alone it catches UP and DOWN and the field becomes a trap.
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false, showKeyboardOnFocus = !ui.tv),
             keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (ui.tv) fm.moveFocus(FocusDirection.Down) else fm.clearFocus() }),
             modifier = Modifier.padding(horizontal = ui.side).fillMaxWidth().focusRequester(focus).remoteLeavesField()
         )
@@ -196,17 +198,17 @@ fun WatchlistScreen(core: CineCore, nav: Navigator) {
             }
         }
         if (shown.isEmpty()) wide("empty") {
-            Text(if (others.isEmpty()) "Noch nichts gemerkt. Auf der Seite eines Films oder einer Serie steht „Watchlist“." else "Kein gemeinsamer Titel.", style = Txt.Body)
+            Text(if (others.isEmpty()) "Noch leer. Mit „Meine Liste“ auf der Seite eines Titels landet er hier." else "Kein gemeinsamer Titel.", style = Txt.Body)
         }
         posters(shown, nav, "w:")
         if (history.isNotEmpty() && others.isEmpty()) {
-            wide("hist") { Text("Zuletzt gesehen", style = Txt.Section, modifier = Modifier.padding(top = 16.dp)) }
+            wide("hist") { SectionTitle("Zuletzt gesehen", Modifier.padding(top = 16.dp)) }
             items(history.take(60), { "h:" + it.media.key }, contentType = { "poster" }) { h -> PosterCard(h.media, { nav.push(Screen.Detail(h.media)) }, width = null, note = h.note()) }
         }
     }
 }
 
-private fun HistoryEntry.note() = (if (season != null) "S$season E${episode ?: 1}  ·  " else "") + relativeTime(watchedAt)
+private fun HistoryEntry.note() = (if (season != null) "S$season:E${episode ?: 1}  ·  " else "") + relativeTime(watchedAt)
 
 fun relativeTime(at: Long): String {
     val d = (nowMillis() - at).coerceAtLeast(0) / 1000

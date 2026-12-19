@@ -88,6 +88,16 @@ data class PersonDto(
 }
 
 @Serializable
+data class VideoDto(val key: String = "", val site: String = "", val type: String = "", val official: Boolean = false, @SerialName("iso_639_1") val language: String? = null)
+
+@Serializable
+data class VideosDto(val results: List<VideoDto> = emptyList()) {
+    /** German before English, official before fan uploads. */
+    val trailerUrl: String? get() = results.filter { it.site == "YouTube" && it.type == "Trailer" && it.key.isNotEmpty() }
+        .maxByOrNull { (if (it.language == "de") 2 else 0) + (if (it.official) 1 else 0) }?.let { "https://www.youtube.com/watch?v=${it.key}" }
+}
+
+@Serializable
 data class MovieDetailDto(
     val id: Long,
     val title: String = "",
@@ -101,7 +111,8 @@ data class MovieDetailDto(
     @SerialName("belongs_to_collection") val collection: CollectionRef? = null,
     @SerialName("original_language") val originalLanguage: String = "",
     val credits: CreditsDto = CreditsDto(),
-    val recommendations: PageDto = PageDto()
+    val recommendations: PageDto = PageDto(),
+    val videos: VideosDto = VideosDto()
 )
 
 @Immutable
@@ -132,7 +143,8 @@ data class TvDetailDto(
     @SerialName("next_episode_to_air") val nextEpisode: EpisodeDto? = null,
     @SerialName("created_by") val createdBy: List<PersonRef> = emptyList(),
     val credits: CreditsDto = CreditsDto(),
-    val recommendations: PageDto = PageDto()
+    val recommendations: PageDto = PageDto(),
+    val videos: VideosDto = VideosDto()
 )
 
 @Immutable
@@ -201,12 +213,12 @@ data class WatchProgress(
 )
 
 fun WatchProgress.toMedia() = Media(tmdbId, type, title, posterPath, backdropPath)
-fun WatchProgress.label(): String = if (type == "tv") "S${season ?: 1} E${episode ?: 1}" else "Film"
+fun WatchProgress.label(): String = if (type == "tv") "S${season ?: 1}:E${episode ?: 1}" else "Film"
 fun WatchProgress.fraction(): Float =
     if (durationSeconds > 0) (positionSeconds.toFloat() / durationSeconds).coerceIn(0f, 1f) else 0f
 fun WatchProgress.remainingText(): String =
     if (durationSeconds > positionSeconds && durationSeconds > 0)
-        "${((durationSeconds - positionSeconds) / 60).coerceAtLeast(1)} Min. übrig"
+        "${((durationSeconds - positionSeconds) / 60).coerceAtLeast(1)} Min."
     else "Fortsetzen"
 
 fun yearOf(date: String?): String? = date?.takeIf { it.length >= 4 }?.take(4)

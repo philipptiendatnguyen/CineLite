@@ -151,7 +151,7 @@ class HudActions(
     val failover: () -> Unit, val retry: () -> Unit, val exit: () -> Unit
 )
 
-private val HudScrim = Brush.verticalGradient(listOf(Color.Transparent, Color(0xB305070B), Color(0xE605070B)))
+private val HudScrim = Brush.verticalGradient(listOf(Color.Transparent, Obsidian.Bg.copy(alpha = 0.7f), Obsidian.Bg.copy(alpha = 0.9f)))
 
 @Composable
 fun PlayerHud(core: CineCore, s: HudState, act: HudActions) {

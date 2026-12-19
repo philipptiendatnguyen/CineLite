@@ -16,6 +16,8 @@ targets:
     scheme: {}
     sources:
       - CineLite
+      - path: ../shared/src/serif/font
+        buildPhase: resources
     preBuildScripts:
       - name: Compile Kotlin (shared)
         basedOnDependencyAnalysis: false

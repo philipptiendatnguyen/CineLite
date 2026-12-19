@@ -11,7 +11,7 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -113,8 +115,9 @@ fun fillTemplate(template: String, t: PlayTarget): String = template
     .replace("{title}", t.media.title.encodeURLPathPart()).replace("{year}", t.media.year)
 
 /**
- * Picks the first source in priority order that can play a title. All sources are checked at the same
- * time, so a dead first choice costs no more than the time-out and never adds up.
+ * Picks the first source in priority order that can play a title. Play never waits for a check it can avoid:
+ * [warm] runs them while the title page is open, a web player opens right away and is replaced if it fails,
+ * and a source that was down a moment ago goes to the end of the line.
  */
 class SourceRouter(
     private val http: HttpClient,
@@ -126,24 +129,62 @@ class SourceRouter(
     private val _health = MutableStateFlow<Map<String, SourceHealth>>(emptyMap())
     val health: StateFlow<Map<String, SourceHealth>> = _health.asStateFlow()
 
+    /** Time of the last finished check, per server for web players and per title for everything else. */
+    private val checked = MutableStateFlow<Map<String, Long>>(emptyMap())
+    /** Stream addresses found during this session. */
+    private val streams = MutableStateFlow<Map<String, Route>>(emptyMap())
+    private val plain = MutableStateFlow<Set<String>>(emptySet())
+
     fun enabled(): List<SourceConfig> = sources().filter { it.enabled }
 
     private fun set(id: String, h: SourceHealth) = _health.update { it + (id to h) }
 
-    private fun embedRoute(s: SourceConfig, t: PlayTarget, latency: Long? = null) =
+    private fun slot(s: SourceConfig, t: PlayTarget) = "${s.id}|${s.url}|" + if (s.kind == SourceKind.EMBED) "" else "${t.media.key}:${t.season}:${t.episode}"
+    private fun fresh(s: SourceConfig, t: PlayTarget) = nowMillis() - (checked.value[slot(s, t)] ?: 0L) < KEEP_MS
+
+    private fun embedRoute(s: SourceConfig, t: PlayTarget, latency: Long? = (_health.value[s.id] as? SourceHealth.Up)?.latencyMs) =
         Route(s, Embed.url(s.url, t, options(t.startSeconds)), native = false, latencyMs = latency)
 
-    /** With a single web player there is nothing to choose: start it at once, without waiting for a check. */
-    fun immediate(t: PlayTarget, skip: Set<String> = emptySet()): Route? =
-        enabled().singleOrNull()?.takeIf { it.kind == SourceKind.EMBED && it.id !in skip }?.let { embedRoute(it, t) }
+    /** Priority order; whatever failed within the last minutes comes last. */
+    private fun candidates(t: PlayTarget, skip: Set<String>) =
+        enabled().filter { it.id !in skip }.sortedBy { _health.value[it.id] is SourceHealth.Down && fresh(it, t) }
+
+    /** The route that needs no request: the first web player, or a stream address [warm] has already found. */
+    fun immediate(t: PlayTarget, skip: Set<String> = emptySet()): Route? {
+        val s = candidates(t, skip).firstOrNull() ?: return null
+        return streams.value[slot(s, t)]?.takeIf { fresh(s, t) } ?: if (s.kind == SourceKind.EMBED) embedRoute(s, t) else null
+    }
+
+    /** Checks in the background what [t] could play on, so that Play has the answer already. */
+    fun warm(t: PlayTarget) {
+        val list = enabled()
+        if (list.size == 1 && list[0].kind == SourceKind.EMBED) return
+        list.filterNot { fresh(it, t) || _health.value[it.id] == SourceHealth.Checking }.forEach { s -> scope.launch { check(s, t) } }
+    }
+
+    /** A web player that answered with an ordinary page once needs no second look for a hidden stream. */
+    fun isPlainPage(id: String): Boolean = id in plain.value
+    fun markPlainPage(id: String) = plain.update { it + id }
 
     suspend fun pick(t: PlayTarget, skip: Set<String> = emptySet()): Route? {
-        immediate(t, skip)?.let { return it }
-        val candidates = enabled().filter { it.id !in skip }
-        val checks = candidates.map { s -> scope.async { check(s, t) } }
-        checks.forEach { c -> c.await()?.let { return it } }
+        val list = candidates(t, skip)
+        if (list.singleOrNull()?.kind == SourceKind.EMBED) return embedRoute(list[0], t)
+        val answers = Channel<Pair<Int, Route?>>(Channel.UNLIMITED)
+        list.forEachIndexed { i, s -> scope.launch { answers.send(i to check(s, t)) } }
+        val found = arrayOfNulls<Route>(list.size)
+        val done = BooleanArray(list.size)
+        var until = 0L
+        while (!done.all { it }) {
+            val (i, r) = (if (until == 0L) answers.receive() else withTimeoutOrNull(until - nowMillis()) { answers.receive() }) ?: break
+            found[i] = r; done[i] = true
+            val best = found.indexOfFirst { it != null }
+            if (best < 0) continue
+            if ((0 until best).all { done[it] }) return found[best]
+            // One source is ready: the ones ranked above it get a moment, not the whole time-out.
+            if (until == 0L) until = nowMillis() + GRACE_MS
+        }
         // Some web players refuse the plain check but work in a browser, so the first one still gets its chance.
-        return candidates.firstOrNull { it.kind == SourceKind.EMBED }?.let { embedRoute(it, t) }
+        return found.firstOrNull { it != null } ?: list.firstOrNull { it.kind == SourceKind.EMBED }?.let { embedRoute(it, t, null) }
     }
 
     /** Checks one source for [t] and records the result in [health]. */
@@ -165,25 +206,37 @@ class SourceRouter(
                         val r = StreamProbe.inspect(http, base.url)
                         // 401/403 usually means "browsers only", which is what the web view is.
                         if (!r.ok && r.status !in 401..403) throw SyncException(r.reason)
-                        if (r.stream != null) Route(s, r.stream, native = true, latencyMs = null) else base
+                        if (r.stream != null) Route(s, r.stream, native = true, latencyMs = null) else base.also { if (r.ok) plain.update { it + s.id } }
                     }
                 }
             }
             val ms = nowMillis() - started
-            set(s.id, SourceHealth.Up(ms))
-            route.copy(latencyMs = ms)
+            finish(s, t, SourceHealth.Up(ms))
+            route.copy(latencyMs = ms).also { r -> if (r.native && s.kind != SourceKind.EMBED) streams.update { (if (it.size > 60) emptyMap() else it) + (slot(s, t) to r) } }
         } catch (e: TimeoutCancellationException) {
-            set(s.id, SourceHealth.Down("keine Antwort")); null
+            finish(s, t, SourceHealth.Down("keine Antwort")); null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            set(s.id, SourceHealth.Down(maskSecrets(e.message?.take(80) ?: "nicht erreichbar"))); null
+            finish(s, t, SourceHealth.Down(maskSecrets(e.message?.take(80) ?: "nicht erreichbar"))); null
         }
     }
 
-    fun markDown(id: String, reason: String) = set(id, SourceHealth.Down(reason))
+    private fun finish(s: SourceConfig, t: PlayTarget, h: SourceHealth) {
+        checked.update { (if (it.size > 200) emptyMap() else it) + (slot(s, t) to nowMillis()) }
+        set(s.id, h)
+    }
 
-    private companion object { const val TIMEOUT_MS = 6_000L }
+    /** The player gave up on this source: the next title starts with another one. */
+    fun markDown(id: String, reason: String, t: PlayTarget) {
+        sources().firstOrNull { it.id == id }?.let { s -> streams.update { it - slot(s, t) }; finish(s, t, SourceHealth.Down(reason)) }
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 4_000L
+        const val GRACE_MS = 700L
+        const val KEEP_MS = 5 * 60_000L
+    }
 }
 
 /** Minimal Jellyfin/Emby client: finds a title by its TMDB id and returns a stream address. */

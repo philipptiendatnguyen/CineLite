@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.text.format.DateFormat
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,6 +15,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import de.cinelite.ui.HostKind
 import de.cinelite.ui.PlatformHost
+import java.util.Date
 
 /** Window, files and system services for the Android app. Create it in `onCreate`, before the content is set. */
 class AndroidHost(private val activity: ComponentActivity) : PlatformHost {
@@ -65,6 +67,21 @@ class AndroidHost(private val activity: ComponentActivity) : PlatformHost {
     }
 
     override fun openExternal(url: String) { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+
+    override fun canOpen(url: String): Boolean = Intent(Intent.ACTION_VIEW, Uri.parse(url)).resolveActivity(activity.packageManager) != null
+
+    override fun clock(): String = DateFormat.getTimeFormat(activity).format(Date())
+
+    /** What the connected screen reports, not what a film claims. */
+    @Suppress("DEPRECATION")
+    override val displayFormat: String? by lazy {
+        runCatching {
+            val d = activity.windowManager.defaultDisplay
+            val lines = d.supportedModes.maxOf { minOf(it.physicalWidth, it.physicalHeight) }
+            val size = if (lines >= 2160) "4K" else if (lines >= 1080) "1080p" else return@runCatching null
+            if (d.hdrCapabilities?.supportedHdrTypes?.isNotEmpty() == true) "$size HDR" else size
+        }.getOrNull()
+    }
 
     override val uiModeSwitch: ((String) -> Unit) = { _ -> activity.recreate() }
 }

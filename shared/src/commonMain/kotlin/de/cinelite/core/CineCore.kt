@@ -45,10 +45,20 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
     val party = PartyClient(http, scope, { settings.value.serverUrl }, { secrets.get(Secrets.SYNC_TOKEN).orEmpty() }, settings.value.deviceId)
     val trackers = TrackerSync(this, scope)
     val episodes = EpisodeTracker(this)
-    private val hubStores = HashMap<HubId, HubStore>()
+    private val hubStores = HubId.entries.associateWith { id -> lazy { HubStore(dataDir, repo, scope, id) } }
 
-    /** Reads the saved page on first use, so call it for [HubId.HOME] while the app starts. */
-    fun hub(id: HubId): HubStore = hubStores.getOrPut(id) { HubStore(dataDir, repo, scope, id) }
+    /** Reads the saved page on first use; [preload] does that for all of them away from the main thread. */
+    fun hub(id: HubId): HubStore = hubStores.getValue(id).value
+    fun preload() = HubId.entries.forEach { hub(it) }
+
+    /** Set by the app: gets the platform's player ready for a web address. */
+    var warmPlayer: ((String) -> Unit)? = null
+
+    /** Someone is about to press Play: checks the sources and warms the player, all in the background. */
+    fun prepare(t: PlayTarget) {
+        router.warm(t)
+        router.immediate(t)?.takeIf { !it.native }?.let { warmPlayer?.invoke(it.url) }
+    }
 
     fun selectProfile(id: String) {
         library.selectProfile(id)
@@ -69,10 +79,17 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
 
     fun tmdbKey(): String? = secrets.get(Secrets.TMDB)?.takeIf { it.isNotBlank() }
 
+    /** Whether the setup is done, without opening the key store: that takes hundreds of ms on a projector. */
+    fun ready(): Boolean = settings.value.hasKey || verifyKey()
+
+    /** Reads the key store and corrects the remembered answer. */
+    fun verifyKey(): Boolean = (tmdbKey() != null).also { on -> if (on != settings.value.hasKey) settings.update { it.copy(hasKey = on) } }
+
     suspend fun validateKey(raw: String): Boolean = repo.validate(raw)
 
     suspend fun setTmdbKey(raw: String) {
         secrets.set(Secrets.TMDB, raw.trim())
+        verifyKey()
         repo.clearCache()
     }
 
@@ -81,8 +98,8 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
     val embedBaseFlow: Flow<String?> = library.prefFlow(PrefKeys.EMBED_BASE_URL).map { Embed.normalizeBase(it) }
 
     /** A profile colour wins over the general one. */
-    fun accentHex(): String = normalizeHex(library.activeProfileNow().accent) ?: normalizeHex(library.pref(PrefKeys.ACCENT_COLOR)) ?: DEFAULT_ACCENT
-    val accentFlow: Flow<String> = combine(library.activeProfile, library.prefFlow(PrefKeys.ACCENT_COLOR)) { p, a -> normalizeHex(p.accent) ?: normalizeHex(a) ?: DEFAULT_ACCENT }
+    fun accentHex(): String = accentOf(library.activeProfileNow().accent, library.pref(PrefKeys.ACCENT_COLOR))
+    val accentFlow: Flow<String> = combine(library.activeProfile, library.prefFlow(PrefKeys.ACCENT_COLOR)) { p, a -> accentOf(p.accent, a) }
         .distinctUntilChanged()
 
     fun embedOptions(startSeconds: Long) = EmbedOptions(
@@ -92,8 +109,13 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
     )
 
     companion object {
-        const val DEFAULT_ACCENT = "FF3B4E"
-        val ACCENTS = listOf("FF3B4E", "FF8A3D", "FFC94D", "3DDC97", "3DB8FF", "FF5FA2", "F7F8FA")
+        const val DEFAULT_ACCENT = "D4A86A"
+        /** Default until 1.1; whoever kept it gets the new one. */
+        private const val OLD_ACCENT = "FF3B4E"
+        val ACCENTS = listOf(DEFAULT_ACCENT, "C98A62", "B7A97A", "8FAE8B", "86A3B8", "B98A97", "F5F1E8")
+
+        internal fun accentOf(profile: String?, general: String?): String =
+            listOf(profile, general).firstNotNullOfOrNull { c -> normalizeHex(c)?.takeIf { it != OLD_ACCENT } } ?: DEFAULT_ACCENT
 
         fun normalizeHex(raw: String?): String? {
             val h = raw?.trim()?.removePrefix("#")?.uppercase() ?: return null

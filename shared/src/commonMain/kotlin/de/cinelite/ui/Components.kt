@@ -2,9 +2,9 @@
 
 package de.cinelite.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -15,10 +15,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -26,7 +29,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -41,25 +46,32 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -83,6 +95,8 @@ import de.cinelite.core.fraction
 import de.cinelite.core.label
 import de.cinelite.core.ratingText
 import de.cinelite.core.remainingText
+import de.cinelite.core.toMedia
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Media keys with an unseen new episode. */
@@ -106,34 +120,75 @@ object Glyphs {
 @Composable
 fun Img(url: String?, modifier: Modifier, widthPx: Int, heightPx: Int, crossfade: Int = 150, description: String? = null) {
     val ctx = LocalPlatformContext.current
+    // A fade per poster would keep the whole screen redrawing while rows scroll in.
+    val fade = if (LocalUi.current.tv) 0 else crossfade
     val req = remember(url, widthPx, heightPx) {
-        ImageRequest.Builder(ctx).data(url).size(widthPx, heightPx).precision(Precision.INEXACT).crossfade(crossfade).build()
+        ImageRequest.Builder(ctx).data(url).size(widthPx, heightPx).precision(Precision.INEXACT).crossfade(fade).build()
     }
     AsyncImage(model = req, contentDescription = description, contentScale = ContentScale.Crop, modifier = modifier)
 }
 
 /**
- * Hover, press and focus share one answer: a spring scale and a white ring just outside the shape. The
- * animated value is read while drawing, so moving through a row recomposes nothing but the two cards involved.
+ * Hover, press and focus share one answer: a slight scale and a thin ivory frame, [gap] outside the shape. It
+ * all happens while drawing, so moving through a row recomposes nothing and adds no layer.
  */
-@Composable
-fun Modifier.lift(interaction: MutableInteractionSource, shape: Shape, scaleTo: Float = Tokens.Motion.SCALE): Modifier {
-    val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val scale = animateFloatAsState(when { pressed -> 0.97f; hovered || focused -> scaleTo; else -> 1f }, Tokens.Motion.focus, label = "lift")
-    val ring = animateFloatAsState(if (focused) 1f else if (hovered) 0.45f else 0f, tween(140), label = "ring")
-    return this
-        .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-        .drawWithCache {
-            val w = 2.dp.toPx()
-            val o = 3.dp.toPx() + w / 2
-            val outline = shape.createOutline(Size(size.width + 2 * o, size.height + 2 * o), layoutDirection, this)
-            onDrawWithContent {
-                drawContent()
-                if (ring.value > 0.01f) translate(-o, -o) { drawOutline(outline, Color.White, alpha = ring.value, style = Stroke(w)) }
+fun Modifier.lift(interaction: InteractionSource, shape: Shape, scaleTo: Float = Tokens.Motion.SCALE, gap: Dp = 0.dp): Modifier =
+    this then LiftElement(interaction, shape, scaleTo, gap)
+
+private data class LiftElement(val source: InteractionSource, val shape: Shape, val scaleTo: Float, val gap: Dp) : ModifierNodeElement<LiftNode>() {
+    override fun create() = LiftNode(source, shape, scaleTo, gap)
+    override fun update(node: LiftNode) = node.change(source, shape, scaleTo, gap)
+    override fun InspectorInfo.inspectableProperties() { name = "lift" }
+}
+
+private class LiftNode(private var source: InteractionSource, private var shape: Shape, private var scaleTo: Float, private var gap: Dp) : Modifier.Node(), DrawModifierNode {
+    private val scale = Animatable(1f)
+    private val ring = Animatable(0f)
+    private var job: Job? = null
+    private var outline: Outline? = null
+    private var outlineFor = Size.Unspecified
+
+    override fun onAttach() = listen()
+
+    fun change(s: InteractionSource, sh: Shape, to: Float, g: Dp) {
+        val moved = s != source
+        source = s; shape = sh; scaleTo = to; gap = g
+        outline = null
+        if (moved) listen()
+        invalidateDraw()
+    }
+
+    private fun listen() {
+        job?.cancel()
+        job = coroutineScope.launch {
+            var focus = 0; var hover = 0; var press = 0
+            scale.snapTo(1f); ring.snapTo(0f)
+            source.interactions.collect { i ->
+                when (i) {
+                    is FocusInteraction.Focus -> focus++
+                    is FocusInteraction.Unfocus -> focus--
+                    is HoverInteraction.Enter -> hover++
+                    is HoverInteraction.Exit -> hover--
+                    is PressInteraction.Press -> press++
+                    is PressInteraction.Release, is PressInteraction.Cancel -> press--
+                }
+                launch { scale.animateTo(if (press > 0) 0.98f else if (focus > 0 || hover > 0) scaleTo else 1f, Tokens.Motion.focus) }
+                launch { ring.animateTo(if (focus > 0) 1f else if (hover > 0) 0.4f else 0f, tween(110)) }
             }
         }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val s = scale.value
+        if (s == 1f) drawContent() else scale(s) { this@draw.drawContent() }
+        val a = ring.value
+        if (a < 0.01f) return
+        val w = Tokens.Motion.frame.toPx()
+        val o = gap.toPx() + w / 2
+        val shown = outline?.takeIf { outlineFor == size }
+            ?: shape.createOutline(Size(size.width + 2 * o, size.height + 2 * o), layoutDirection, this).also { outline = it; outlineFor = size }
+        scale(s) { translate(-o, -o) { drawOutline(shown, Obsidian.Text, alpha = a, style = Stroke(w)) } }
+    }
 }
 
 /** Clickable surface with [lift]; remembers its place in the surrounding row for the way back. */
@@ -151,7 +206,22 @@ fun Tile(
     )
 }
 
-private val BottomShade = Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xD9000000))
+private val BottomShade = Brush.verticalGradient(0.4f to Color.Transparent, 1f to Obsidian.Bg.copy(alpha = 0.94f))
+
+/** Small note in the top right corner of a card; only for something the title does not say. */
+@Composable
+fun BoxScope.Badge(text: String) = Text(
+    text, style = Txt.Meta, color = Obsidian.Text, maxLines = 1,
+    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).background(Obsidian.Bg.copy(alpha = 0.8f), RoundedCornerShape(4.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
+)
+
+/** Heading of a row or a group, with the way to everything in it at the right. */
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier, onAll: (() -> Unit)? = null) =
+    Row(modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(text.uppercase(), style = Txt.Eyebrow, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (onAll != null) Text("Alle ansehen →", style = Txt.Meta, maxLines = 1, modifier = Modifier.clip(PillShape).clickable(role = Role.Button, onClick = onAll).padding(horizontal = 8.dp, vertical = 6.dp))
+    }
 
 @Composable
 fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp? = LocalUi.current.card, rank: Int? = null, note: String? = null) {
@@ -161,7 +231,7 @@ fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, wid
         Box(modifier.width(width * 1.62f)) {
             Text(
                 "$rank", maxLines = 1, softWrap = false,
-                style = Tokens.text((width.value * 1.12f).toInt(), FontWeight.Black, Color(0xFF3A4252), leading = 1f),
+                style = Tokens.text((width.value * 1.2f).toInt(), FontWeight.Normal, Color(0xFF6B5F50), leading = 1f, family = SerifFont),
                 modifier = Modifier.align(Alignment.BottomStart)
             )
             PosterCard(m, onClick, Modifier.align(Alignment.CenterEnd), width, note = note)
@@ -172,15 +242,9 @@ fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, wid
         Tile(onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             if (m.posterUrl != null) Img(m.posterUrl, Modifier.fillMaxSize(), w, w * 3 / 2, description = m.title)
             else Text(m.title, style = Txt.CardTitle, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(10.dp), maxLines = 4)
-            if (m.key in LocalFresh.current) {
-                Text(
-                    "Neue Folge", style = Txt.Meta, color = Obsidian.Text, textAlign = TextAlign.Center, maxLines = 1,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC05070B)).padding(vertical = 4.dp)
-                )
-            }
+            if (m.key in LocalFresh.current) Badge("Neue Folge")
         }
-        // The enlarged poster must not touch its title.
-        Spacer(Modifier.height(if (LocalUi.current.tv) 14.dp else Tokens.Space.s))
+        Spacer(Modifier.height(Tokens.Space.s))
         Text(m.title, style = Txt.CardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             note ?: listOfNotNull(m.year.ifEmpty { null }, if (m.rating > 0) ratingText(m.rating) else null).joinToString("  ·  "),
@@ -189,28 +253,27 @@ fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, wid
     }
 }
 
-/** 16:9 card with a progress line; used for "Weiterschauen" and new episodes. */
+/** 16:9 card with one caption line and a thin progress line; used for "Weiterschauen" and new episodes. */
 @Composable
 fun WideCard(
-    title: String, line: String, backdrop: String?, fraction: Float?, onClick: () -> Unit, onRemove: (() -> Unit)? = null,
-    width: Dp = if (LocalUi.current.compact) 220.dp else 264.dp
+    title: String, right: String, backdrop: String?, fraction: Float?, onClick: () -> Unit, onRemove: (() -> Unit)? = null,
+    width: Dp = LocalUi.current.run { if (compact) 220.dp else if (tv) 206.dp else 264.dp }
 ) {
-    val accent = LocalAccent.current
     val px = with(LocalDensity.current) { width.roundToPx() }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(Modifier.hoverable(interaction).width(width)) {
-        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), scaleTo = 1.04f) {
+        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             Img(backdrop, Modifier.fillMaxSize(), px, px * 9 / 16, description = title)
             Box(Modifier.fillMaxSize().background(BottomShade))
-            Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(title, style = Txt.CardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(line, style = Txt.Meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom
+            ) {
+                Text(title, style = Txt.Meta, color = Obsidian.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(right, style = Txt.Meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = width * 0.4f))
             }
-            if (fraction != null) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).drawBehind {
-                drawRect(Color(0x33FFFFFF))
-                drawRect(accent, size = Size(size.width * fraction, size.height))
-            })
+            if (fraction != null) ProgressBar(fraction, Modifier.align(Alignment.BottomStart).fillMaxWidth())
         }
         if (onRemove != null && hovered) Box(
             Modifier.align(Alignment.TopEnd).padding(6.dp).size(30.dp).clip(CircleShape).background(Color(0xB3000000)).clickable(onClick = onRemove),
@@ -220,8 +283,17 @@ fun WideCard(
 }
 
 @Composable
+fun ProgressBar(fraction: Float, modifier: Modifier) {
+    val accent = LocalAccent.current
+    Box(modifier.height(2.dp).drawBehind {
+        drawRect(Color(0x33FFFFFF))
+        drawRect(accent, size = Size(size.width * fraction, size.height))
+    })
+}
+
+@Composable
 fun ContinueCard(p: WatchProgress, onClick: () -> Unit, onRemove: (() -> Unit)?) = WideCard(
-    p.title, p.label() + "  ·  " + p.remainingText(), p.backdropPath?.let { "https://image.tmdb.org/t/p/w780$it" }, p.fraction(), onClick, onRemove
+    p.title + if (p.type == "tv") " · " + p.label() else "", p.remainingText(), p.toMedia().backdropUrl, p.fraction(), onClick, onRemove
 )
 
 @Composable
@@ -241,12 +313,13 @@ fun PersonCard(p: PersonRef, onClick: () -> Unit) {
 
 /**
  * Horizontal shelf. TV: the focused card stays centred and the row restores its last card. Desktop: paging
- * arrows on hover. [tag] has to be unique on the page.
+ * arrows on hover. [tag] has to be unique on the page. [onAll] is a link above the row, or its last card on TV:
+ * a link there would lie in the way of every UP and DOWN.
  */
 @Composable
 fun <T> MediaRowView(
     title: String?, tag: String, items: List<T>, key: (T) -> Any, state: LazyListState = rememberLazyListState(),
-    spacing: Dp = 16.dp, item: @Composable (Int, T) -> Unit
+    spacing: Dp = 14.dp, onAll: (() -> Unit)? = null, item: @Composable (Int, T) -> Unit
 ) {
     val ui = LocalUi.current
     val interaction = remember { MutableInteractionSource() }
@@ -255,7 +328,7 @@ fun <T> MediaRowView(
     val group = remember(tag) { FocusGroup(tag) }
     if (ui.tv) RestoreFocus(tag, group.requester)
     Column(Modifier.fillMaxWidth().hoverable(interaction)) {
-        if (title != null) Text(title, style = Txt.Section, modifier = Modifier.padding(start = ui.side, end = ui.side, bottom = Tokens.Space.xs))
+        if (title != null) SectionTitle(title, Modifier.padding(start = ui.side, end = ui.side, bottom = Tokens.Space.xs), onAll.takeIf { !ui.tv })
         Box {
             val spec = if (ui.tv) CenterPivot else LocalBringIntoViewSpec.current
             CompositionLocalProvider(LocalFocusGroup provides group, LocalBringIntoViewSpec provides spec) {
@@ -265,6 +338,9 @@ fun <T> MediaRowView(
                     modifier = Modifier.fillMaxWidth().then(if (ui.tv) Modifier.focusRequester(group.requester).focusRestorer() else Modifier)
                 ) {
                     itemsIndexed(items, key = { _, it -> key(it) }, contentType = { _, _ -> "card" }) { i, it -> item(i, it) }
+                    if (ui.tv && onAll != null) item("all", "all") {
+                        Tile(onAll, Modifier.width(ui.card).aspectRatio(2f / 3f)) { Text("Alle ansehen →", style = Txt.Meta, modifier = Modifier.align(Alignment.Center)) }
+                    }
                 }
             }
             if (hovered && LocalHost.current.kind == HostKind.DESKTOP) {
@@ -289,7 +365,7 @@ private fun BoxScope.RowArrow(icon: ImageVector, label: String, align: Alignment
 
 enum class PillKind { PRIMARY, GLASS }
 
-/** PRIMARY is white with dark text: one per view, for the action people came for. */
+/** PRIMARY is ivory with dark text: one per view, for the action people came for. */
 @Composable
 fun Pill(
     text: String?, onClick: () -> Unit, icon: ImageVector? = null, kind: PillKind = PillKind.GLASS,
@@ -299,27 +375,30 @@ fun Pill(
     val primary = kind == PillKind.PRIMARY
     val fg = if (primary) Obsidian.Bg else Obsidian.Text
     Row(
-        modifier.lift(interaction, PillShape, 1.04f).graphicsLayer { alpha = if (enabled) 1f else 0.4f }
-            .clip(PillShape).background(if (primary) Obsidian.Text else Obsidian.GlassHi)
+        modifier.lift(interaction, PillShape, gap = 3.dp).then(if (enabled) Modifier else Modifier.alpha(0.4f))
+            .clip(PillShape).background(if (primary) Obsidian.Text else Quiet)
             .then(if (primary) Modifier else Modifier.border(1.dp, Obsidian.Border, PillShape))
             .hoverable(interaction).clickable(interaction, indication = null, enabled = enabled, onClick = onClick)
-            .heightIn(min = 44.dp).padding(horizontal = if (text == null) 12.dp else 20.dp, vertical = 10.dp),
+            .heightIn(min = if (LocalUi.current.tv) 36.dp else 42.dp).padding(horizontal = if (text == null) 12.dp else 18.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (icon != null) Icon(icon, if (text == null) label else null, tint = fg, modifier = Modifier.size(20.dp))
+        if (icon != null) Icon(icon, if (text == null) label else null, tint = fg, modifier = Modifier.size(18.dp))
         if (text != null) Text(text, style = Txt.Button, color = fg, maxLines = 1)
     }
 }
 
-/** One option out of several; the chosen one is white. */
+/** Fill of quiet controls; translucent, so they sit on a picture as well as on the canvas. */
+private val Quiet = Obsidian.Card.copy(alpha = 0.72f)
+
+/** One option out of several; the chosen one has a gold edge. */
 @Composable
 fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Text(
-        label, style = Txt.Button, color = if (selected) Obsidian.Bg else Obsidian.Sub, maxLines = 1,
-        modifier = modifier.lift(interaction, PillShape, 1.04f).clip(PillShape).background(if (selected) Obsidian.Text else Color.Transparent)
-            .border(1.dp, if (selected) Color.Transparent else Obsidian.Border, PillShape)
-            .hoverable(interaction).clickable(interaction, indication = null, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp)
+        label, style = Txt.Meta, color = if (selected) Obsidian.Text else Obsidian.Sub, maxLines = 1,
+        modifier = modifier.lift(interaction, PillShape, gap = 2.dp).clip(PillShape).background(Quiet)
+            .border(1.dp, if (selected) LocalAccent.current else Obsidian.Border, PillShape)
+            .hoverable(interaction).selectable(selected, interaction, indication = null, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
     )
 }
 
@@ -350,9 +429,9 @@ fun SettingRow(title: String, value: String? = null, modifier: Modifier = Modifi
     val hovered by interaction.collectIsHoveredAsState()
     Row(
         modifier.fillMaxWidth().clip(CardShape).background(if (focused) Obsidian.CardHi else if (hovered) Obsidian.Card else Color.Transparent)
-            .then(if (focused) Modifier.border(2.dp, Obsidian.Text, CardShape) else Modifier)
+            .then(if (focused) Modifier.border(Tokens.Motion.frame, Obsidian.Text, CardShape) else Modifier)
             .drawBehind { if (!focused) drawRect(Obsidian.Border, Offset(0f, size.height - 1f), Size(size.width, 1f)) }
-            .hoverable(interaction).clickable(interaction, indication = null, onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+            .hoverable(interaction).clickable(interaction, indication = null, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(Modifier.weight(1f)) {
@@ -423,7 +502,7 @@ fun ConfirmSheet(title: String, text: String, action: String, onDismiss: () -> U
 /** "2024 · 2 h 10 min · 7,8" as plain text. */
 @Composable
 fun MetaLine(parts: List<String>, modifier: Modifier = Modifier) {
-    Text(parts.joinToString("   ·   "), style = Txt.Button, color = Obsidian.Sub, modifier = modifier, maxLines = 2)
+    Text(parts.joinToString("  ·  "), style = Txt.Meta, modifier = modifier, maxLines = 2)
 }
 
 private val Tones = listOf(0xFF8C4A43, 0xFF3F6474, 0xFF6C6A3D, 0xFF7A5A36, 0xFF47695A, 0xFF5B5F73, 0xFF86596B, 0xFF4C5A48).map { Color(it) }
@@ -491,21 +570,5 @@ fun CenterMessage(text: String, actionLabel: String? = null, onAction: (() -> Un
     ) {
         Text(text, style = Txt.Body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 520.dp))
         if (actionLabel != null && onAction != null) Pill(actionLabel, onAction, kind = PillKind.PRIMARY, modifier = Modifier.firstFocus())
-    }
-}
-
-/** Full-bleed scrims so text over backdrops stays legible (explicit gradient ranges, no banding). */
-fun Modifier.backdropScrims(compact: Boolean): Modifier = drawWithCache {
-    val w = size.width
-    val h = size.height
-    val bg = Obsidian.Bg
-    val left = Brush.horizontalGradient(0f to bg.copy(alpha = 0.94f), 0.5f to bg.copy(alpha = 0.58f), 1f to Color.Transparent, startX = 0f, endX = w * 0.72f)
-    val bottom = Brush.verticalGradient(0f to Color.Transparent, 0.6f to bg.copy(alpha = 0.8f), 1f to bg, startY = h * 0.42f, endY = h)
-    val top = Brush.verticalGradient(listOf(bg.copy(alpha = 0.6f), Color.Transparent), startY = 0f, endY = h * 0.22f)
-    onDrawWithContent {
-        drawContent()
-        if (!compact) drawRect(left, size = Size(w * 0.72f, h))
-        drawRect(bottom, Offset(0f, h * 0.42f), Size(w, h * 0.58f))
-        drawRect(top, size = Size(w, h * 0.22f))
     }
 }

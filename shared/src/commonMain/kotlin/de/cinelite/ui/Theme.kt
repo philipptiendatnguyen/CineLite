@@ -10,6 +10,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -33,16 +34,25 @@ val LocalAccent = staticCompositionLocalOf { Tokens.Ink.Accent }
 
 fun accentColor(hex: String): Color = hex.toLongOrNull(16)?.let { Color(0xFF000000 or it) } ?: Tokens.Ink.Accent
 
+/** Light editorial serif, bundled as a 55 KB Latin subset. Only for the wordmark, hero titles and rank numbers. */
+internal expect val SerifFont: FontFamily
+
 object Txt {
-    private val s = Tokens.Touch
-    val Hero = Tokens.text(s.hero, FontWeight.Bold, leading = 1.08f, tracking = (-0.025).em)
-    val HeroCompact = Tokens.text(30, FontWeight.Bold, leading = 1.1f, tracking = (-0.02).em)
-    val Title = Tokens.text(s.title, FontWeight.Bold, leading = 1.15f, tracking = (-0.015).em)
+    private val s = Tokens.Type
+    val Wordmark = Tokens.text(17, FontWeight.Normal, leading = 1.1f, tracking = 0.24.em, family = SerifFont)
+    private val heroes = listOf(40, 33, 27).map { Tokens.text(it, FontWeight.Normal, leading = 1.08f, tracking = 0.03.em, family = SerifFont) }
+    val Title = Tokens.text(s.title, FontWeight.SemiBold, leading = 1.15f, tracking = (-0.01).em)
     val Section = Tokens.text(s.section, FontWeight.SemiBold, tracking = (-0.01).em)
+    /** Small spaced capitals above rows and groups. */
+    val Eyebrow = Tokens.text(s.meta, FontWeight.SemiBold, Obsidian.Sub, tracking = 0.16.em)
     val CardTitle = Tokens.text(s.card, FontWeight.Medium)
     val Body = Tokens.text(s.body, FontWeight.Normal, Obsidian.Sub, leading = 1.5f)
     val Meta = Tokens.text(s.meta, FontWeight.Medium, Obsidian.Sub)
-    val Button = Tokens.text(s.body, FontWeight.SemiBold)
+    val Button = Tokens.text(s.body, FontWeight.Medium)
+    val NavLabel = Tokens.text(12, FontWeight.Medium)
+
+    /** Long titles are set smaller, so capitals stay within two lines. */
+    fun hero(title: String, compact: Boolean) = heroes[((if (title.length <= 18) 0 else if (title.length <= 34) 1 else 2) + if (compact) 1 else 0).coerceAtMost(2)]
 }
 
 val CardShape: Shape = Tokens.Radius.card
@@ -61,7 +71,7 @@ fun Modifier.glass(shape: Shape = PanelShape, fill: Color = Obsidian.Glass): Mod
 fun CineTheme(accent: Color, content: @Composable () -> Unit) {
     val scheme = darkColorScheme(
         primary = accent,
-        onPrimary = Color.White,
+        onPrimary = Obsidian.Bg,
         secondary = accent,
         background = Obsidian.Bg,
         onBackground = Obsidian.Text,

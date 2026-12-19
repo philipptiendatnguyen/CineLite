@@ -90,4 +90,6 @@ dependencies {
     implementation("androidx.work:work-runtime:2.12.0")          // new episodes, twice a day
     implementation("androidx.tvprovider:tvprovider:1.1.0")       // Android TV home screen rows
     implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.webkit:webkit:1.14.0")              // player start-up off the main thread
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1") // src/main/baseline-prof.txt for sideloaded APKs
 }

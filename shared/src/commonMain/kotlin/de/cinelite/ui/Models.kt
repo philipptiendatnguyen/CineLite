@@ -64,6 +64,8 @@ class Navigator(private val onPlay: ((PlayTarget) -> Unit)? = null) {
     val current: Screen get() = stack.lastOrNull() ?: tab
     val canGoBack: Boolean get() = stack.isNotEmpty() || tab != Screen.Home
     private val models = HashMap<String, Any>()
+    /** TV: how the top bar gets into the page on screen. */
+    var page: PageFocus? = null
     /** TV: the row that was focused when a page was left, so BACK lands on the same card. */
     private val focusTags = HashMap<String, String?>()
     /** Set by the shell: forgets the saved scroll state of a closed page. */
@@ -207,6 +209,8 @@ class DetailModel(private val core: CineCore, private val scope: CoroutineScope,
         private set
     var franchise by mutableStateOf<CollectionDto?>(null)
         private set
+    var trailer by mutableStateOf<String?>(null)
+        private set
     /** AniList entry of the selected season; null for everything that is not anime. */
     var anime by mutableStateOf<AniIds?>(null)
         private set
@@ -217,6 +221,10 @@ class DetailModel(private val core: CineCore, private val scope: CoroutineScope,
 
     fun load() {
         loading = true; error = null
+        // Everything Play will need runs alongside the page itself: sources, player, and the list of episodes.
+        val resume = resumeTarget(core, media)
+        core.prepare(resume)
+        if (media.type == "tv") scope.launch { core.repo.season(media.id, resume.season) }
         scope.launch {
             val m = media
             if (m.type == "movie") core.repo.movie(m.id).onSuccess { d ->
@@ -226,6 +234,7 @@ class DetailModel(private val core: CineCore, private val scope: CoroutineScope,
                 makers = d.credits.crew.filter { it.job == "Director" }.map { it.copy(job = "Regie") }.take(2)
                 cast = d.credits.cast.distinctBy { it.id }.take(18)
                 similar = d.recommendations.results.toMediaList("movie").take(20)
+                trailer = d.videos.trailerUrl
                 d.collection?.let { c -> franchise = core.repo.collection(c.id).getOrNull()?.takeIf { it.parts.size > 1 } }
             }.onFailure { error = it.diagnostic("DETAILS") }
             else core.repo.tv(m.id).onSuccess { d ->
@@ -236,6 +245,7 @@ class DetailModel(private val core: CineCore, private val scope: CoroutineScope,
                 makers = d.createdBy.map { it.copy(job = "Idee") }.take(2)
                 cast = d.credits.cast.distinctBy { it.id }.take(18)
                 similar = d.recommendations.results.toMediaList("tv").take(20)
+                trailer = d.videos.trailerUrl
                 val resume = core.library.progressByKey(media.key)?.season
                 selectSeason(resume?.takeIf { s -> seasons.any { it.seasonNumber == s } } ?: seasons.firstOrNull()?.seasonNumber ?: 1)
             }.onFailure { error = it.diagnostic("DETAILS") }

@@ -57,6 +57,18 @@ import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 
 /**
+ * WebView2 profile/cache: always user-writable, never roaming, and outside the program folder
+ * (%LOCALAPPDATA%\CineLite), which the installer empties on every update. Takes an older profile along.
+ */
+internal fun edgeProfileDir(base: File): File {
+    val dir = File(base, "CineLite-Player/WebView2")
+    val old = File(base, "CineLite/WebView2")
+    dir.parentFile.mkdirs()
+    if (!dir.exists() && old.isDirectory) old.renameTo(dir)
+    return dir.apply { mkdirs() }
+}
+
+/**
  * Windows player engine: Microsoft Edge WebView2 (through SWT). The KCEF/JCEF Chromium build has no
  * proprietary codecs (canPlayType H.264/AAC = "", MSE H.264 = false), so HLS/MP4 embeds never start there;
  * WebView2 uses the system's Edge media stack with H.264/AAC.
@@ -69,11 +81,8 @@ internal object EdgeRuntime {
     private var started = false
     private const val AUTOPLAY = "--autoplay-policy=no-user-gesture-required"
 
-    /** WebView2 profile/cache: always user-writable and never roaming. */
-    private fun dataDir(): String {
-        val base = System.getenv("LOCALAPPDATA") ?: (System.getProperty("user.home") + "\\AppData\\Local")
-        return File(base, "CineLite\\WebView2").apply { mkdirs() }.absolutePath
-    }
+    private fun dataDir(): String =
+        edgeProfileDir(File(System.getenv("LOCALAPPDATA") ?: (System.getProperty("user.home") + "\\AppData\\Local"))).absolutePath
 
     fun display(): Display? {
         synchronized(this) {

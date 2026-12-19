@@ -52,7 +52,7 @@ object StreamProbe {
         }
 
     /** Direct stream URL for [url], or null when it is a regular (HTML) player page or unreachable. */
-    suspend fun resolve(http: HttpClient, url: String, timeoutMs: Long = 6_000): String? {
+    suspend fun resolve(http: HttpClient, url: String, timeoutMs: Long = 4_000): String? {
         if (looksLikeStream(url)) return url
         return try {
             withTimeout(timeoutMs) { inspect(http, url).stream }

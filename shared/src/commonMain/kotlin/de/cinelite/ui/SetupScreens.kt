@@ -227,7 +227,7 @@ fun SetupPageContent(core: CineCore, nav: Navigator) {
     var msg by remember { mutableStateOf<String?>(null) }
     var pass by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf(false) }
-    Text("Anderes Gerät einrichten", style = Txt.Section)
+    SectionTitle("Anderes Gerät einrichten")
     val server = core.settings.value.serverUrl
     if (server.isBlank()) Text("Für den Gerätecode wird der eigene Sync-Server gebraucht.", style = Txt.Body)
     else {
@@ -247,7 +247,7 @@ fun SetupPageContent(core: CineCore, nav: Navigator) {
     }
     msg?.let { Text(it, style = Txt.Body, color = Obsidian.Alert) }
     host.saveFile?.let { save ->
-        Text("Konfigurationsdatei", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+        SectionTitle("Konfigurationsdatei", Modifier.padding(top = 12.dp))
         Text("Enthält alle Schlüssel, mit deinem Passwort verschlüsselt.", style = Txt.Body)
         Field(pass, { pass = it }, "Passwort, mindestens 8 Zeichen", secret = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -256,7 +256,7 @@ fun SetupPageContent(core: CineCore, nav: Navigator) {
             }, enabled = pass.length >= 8)
         }
     }
-    Text("Dieses Gerät", style = Txt.Section, modifier = Modifier.padding(top = 12.dp))
+    SectionTitle("Dieses Gerät", Modifier.padding(top = 12.dp))
     if (ui.tv || host.kind == HostKind.DESKTOP) { if (phone) PhoneSetup(core, nav) { } else Pill("Mit dem Handy ausfüllen", { phone = true }) }
     ImportFile(core) { msg = "Übernommen." }
     RedeemCode(core, null) { msg = "Übernommen." }

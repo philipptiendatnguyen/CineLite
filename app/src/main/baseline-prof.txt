@@ -1,0 +1,17 @@
+HSPLde/cinelite/**->**(**)**
+Lde/cinelite/**;
+HSPLandroidx/compose/**->**(**)**
+Landroidx/compose/**;
+HSPLandroidx/collection/**->**(**)**
+Landroidx/collection/**;
+HSPLandroidx/activity/**->**(**)**
+HSPLandroidx/lifecycle/**->**(**)**
+HSPLcoil3/**->**(**)**
+Lcoil3/**;
+HSPLkotlin/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLkotlinx/serialization/**->**(**)**
+HSPLokio/**->**(**)**
+HSPLokhttp3/**->**(**)**
+HSPLio/ktor/**->**(**)**

@@ -37,6 +37,7 @@ class TmdbRepository(
     private class Entry(val at: Long, val value: Any)
     private val cache = LinkedHashMap<String, Entry>()
     private val mutex = Mutex()
+    private val running = HashMap<String, Mutex>()
 
     /**
      * Same API answered only from the HTTP disk cache (up to 7 days old, no network): used to paint
@@ -67,12 +68,17 @@ class TmdbRepository(
 
     private companion object { const val STALE_SECONDS = 7 * 24 * 3600 }
 
+    /** A page that asks for something a prefetch is already loading waits for that answer instead of asking twice. */
     private suspend fun <T : Any> cached(key: String, ttl: Long = 300_000L, block: suspend () -> T): Result<T> {
-        val hit = mutex.withLock { cache[key] }
-        if (hit != null && nowMillis() - hit.at < ttl) {
-            @Suppress("UNCHECKED_CAST")
-            return Result.success(hit.value as T)
-        }
+        hit<T>(key, ttl)?.let { return Result.success(it) }
+        val turn = mutex.withLock { if (running.size > 100) running.clear(); running.getOrPut(key) { Mutex() } }
+        return turn.withLock { hit<T>(key, ttl)?.let { Result.success(it) } ?: fetch(key, block) }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T : Any> hit(key: String, ttl: Long): T? = mutex.withLock { cache[key] }?.takeIf { nowMillis() - it.at < ttl }?.value as T?
+
+    private suspend fun <T : Any> fetch(key: String, block: suspend () -> T): Result<T> {
         return try {
             val fresh = block()
             mutex.withLock {
@@ -152,11 +158,11 @@ class TmdbRepository(
         cached("s:$query", 120_000L) { page("search/multi", "query" to query).results.toMediaList() }
 
     suspend fun movie(id: Long): Result<MovieDetailDto> = cached("m:$id", 600_000L) {
-        get("movie/$id", listOf("append_to_response" to "credits,recommendations"), MovieDetailDto.serializer())
+        get("movie/$id", listOf("append_to_response" to "credits,recommendations,videos", "include_video_language" to "de,en"), MovieDetailDto.serializer())
     }
 
     suspend fun tv(id: Long): Result<TvDetailDto> = cached("t:$id", 600_000L) {
-        get("tv/$id", listOf("append_to_response" to "credits,recommendations"), TvDetailDto.serializer())
+        get("tv/$id", listOf("append_to_response" to "credits,recommendations,videos", "include_video_language" to "de,en"), TvDetailDto.serializer())
     }
 
     suspend fun season(id: Long, n: Int): Result<SeasonDetailDto> = cached("t:$id:$n", 600_000L) {

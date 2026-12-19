@@ -10,6 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import de.cinelite.ui.edgeProfileDir
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
@@ -102,6 +104,22 @@ class SessionTest {
         assertFalse(seenKey(show, 1, 1) in core.library.seenNow())
         s.at(1300); s.persist()
         assertTrue(seenKey(show, 1, 1) in core.library.seenNow())
+    }
+}
+
+class PlayerProfileTest {
+    @Test
+    fun survivesAnUpdateThatEmptiesTheProgramFolder() {
+        val base = Files.createTempDirectory("local").toFile()
+        try {
+            File(base, "CineLite/WebView2").mkdirs()
+            File(base, "CineLite/WebView2/cookies").writeText("old")
+            val dir = edgeProfileDir(base)
+            assertEquals("old", File(dir, "cookies").readText())
+            File(base, "CineLite").deleteRecursively()
+            assertEquals(dir, edgeProfileDir(base))
+            assertTrue(File(dir, "cookies").exists())
+        } finally { base.deleteRecursively() }
     }
 }
 

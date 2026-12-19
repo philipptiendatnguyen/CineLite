@@ -2,7 +2,7 @@
 
 package de.cinelite.ui
 
-import androidx.compose.foundation.background
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -16,9 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,17 +41,18 @@ fun DetailScreen(core: CineCore, screen: Screen.Detail, nav: Navigator) {
     val seen by core.library.seen.collectAsState(core.library.seenNow())
     val sources by core.sources.flow.collectAsState(emptyList())
     val progress = progressList.firstOrNull { it.mediaKey == m.key }
-    val wash = rememberWash(m.posterPath)
+    val host = LocalHost.current
     var assign by remember { mutableStateOf(false) }
     val tag = screen.id
 
-    LazyColumn(Modifier.fillMaxSize().ambient(wash), contentPadding = PaddingValues(bottom = ui.bottom), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xl)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = ui.bottom), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xl)) {
         item("header", "header") {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val h = if (ui.compact) maxWidth * 1.1f else if (ui.tv) 420.dp else (maxWidth * 0.5f).coerceIn(440.dp, 680.dp)
                 val px = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceAtMost(1280)
+                val py = (px * (h / maxWidth)).toInt()
                 Box(Modifier.fillMaxWidth().height(h)) {
-                    Img(m.backdropHiUrl, Modifier.fillMaxSize().backdropScrims(ui.compact), px, px * 9 / 16)
+                    Backdrop(m.backdropHiUrl, Modifier.fillMaxSize(), px, py, ui.compact)
                     if (!ui.tv) Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
                         Pill(null, { nav.back() }, Icons.AutoMirrored.Filled.ArrowBack, label = "Zurück")
                     }
@@ -61,21 +60,19 @@ fun DetailScreen(core: CineCore, screen: Screen.Detail, nav: Navigator) {
                         Modifier.align(Alignment.BottomStart).padding(horizontal = ui.side).widthIn(max = 700.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(m.title, style = if (ui.compact) Txt.HeroCompact else Txt.Hero, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(m.title.uppercase(), style = Txt.hero(m.title, ui.compact), maxLines = 3, overflow = TextOverflow.Ellipsis)
                         MetaLine(model.meta + listOfNotNull(model.genres.ifEmpty { null }))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val label = when {
-                                progress == null -> "Abspielen"
-                                m.type == "tv" -> "S${progress.season ?: 1} E${progress.episode ?: 1} fortsetzen"
-                                else -> "Fortsetzen"
-                            }
+                            val label = if (progress != null && m.type == "tv") "S${progress.season ?: 1}:E${progress.episode ?: 1} fortsetzen" else playLabel(m, progress != null)
                             Pill(label, { nav.play(model.target()) }, Icons.Filled.PlayArrow, PillKind.PRIMARY, Modifier.firstFocus())
                             if (progress != null && progress.positionSeconds > 0) Pill("Von vorn", { nav.play(model.target(fromStart = true)) }, Icons.Filled.Refresh)
-                            Pill("Watchlist", { core.library.toggleWatchlist(m) }, if (inList) Icons.Filled.Check else Icons.Filled.Add)
+                            model.trailer?.takeIf(host::canOpen)?.let { url -> Pill("Trailer", { host.openExternal(url) }) }
+                            Pill("Meine Liste", { core.library.toggleWatchlist(m) }, if (inList) Icons.Filled.Check else Icons.Filled.Add)
+                            model.franchise?.let { c -> Pill("Sammlung", { nav.push(Screen.Franchise(c.id, c.name)) }) }
                             if (m.type == "movie") (m.key in seen).let { on -> Pill(if (on) "Gesehen" else "Als gesehen markieren", { core.library.setSeen(m, null, null, !on) }, if (on) Icons.Filled.Check else null) }
                             if (core.settings.value.serverUrl.isNotBlank()) Pill("Gemeinsam", { nav.push(Screen.Party) }, Icons.Filled.Person)
                         }
-                        if (progress != null && progress.durationSeconds > 0) ProgressLine(progress.fraction(), progress.remainingText())
+                        if (progress != null && progress.durationSeconds > 0) ProgressLine(progress.fraction(), "noch " + progress.remainingText())
                     }
                 }
             }
@@ -111,11 +108,8 @@ fun DetailScreen(core: CineCore, screen: Screen.Detail, nav: Navigator) {
         model.franchise?.let { c ->
             val films = c.chronological()
             item("franchise", "row") {
-                Column {
-                    MediaRowView("${c.name}: ${films.count { it.key in seen }} von ${films.size} gesehen", "$tag|franchise", films, { it.key }) { _, f ->
-                        PosterCard(f, { nav.push(Screen.Detail(f)) }, note = f.year.ifEmpty { "angekündigt" } + if (f.key in seen) "  ·  gesehen" else "")
-                    }
-                    Box(Modifier.padding(start = ui.side, top = 8.dp)) { Pill("Ganze Reihe", { nav.push(Screen.Franchise(c.id, c.name)) }) }
+                MediaRowView("${c.name}: ${films.count { it.key in seen }} von ${films.size} gesehen", "$tag|franchise", films, { it.key }, onAll = { nav.push(Screen.Franchise(c.id, c.name)) }) { _, f ->
+                    PosterCard(f, { nav.push(Screen.Detail(f)) }, note = f.year.ifEmpty { "angekündigt" } + if (f.key in seen) "  ·  gesehen" else "")
                 }
             }
         }
@@ -143,9 +137,8 @@ fun DetailScreen(core: CineCore, screen: Screen.Detail, nav: Navigator) {
 
 @Composable
 private fun ProgressLine(fraction: Float, text: String) {
-    val accent = LocalAccent.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.width(220.dp).height(3.dp).drawBehind { drawRect(Color(0x33FFFFFF)); drawRect(accent, size = Size(size.width * fraction, size.height)) })
+        ProgressBar(fraction, Modifier.width(220.dp))
         Text(text, style = Txt.Meta)
     }
 }
@@ -153,13 +146,12 @@ private fun ProgressLine(fraction: Float, text: String) {
 @Composable
 private fun EpisodeCard(e: EpisodeDto, seen: Boolean, fraction: Float?, onClick: () -> Unit) {
     val ui = LocalUi.current
-    val accent = LocalAccent.current
     val soon = e.airDate?.let { it.isNotBlank() && it > isoDate(nowMillis()) } == true
     Column(Modifier.width(if (ui.compact) 216.dp else 250.dp)) {
-        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), scaleTo = 1.04f) {
+        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             Img(e.stillUrl, Modifier.fillMaxSize(), 300, 169, description = e.name)
-            if (seen) Text("Gesehen", style = Txt.Meta, color = Obsidian.Text, modifier = Modifier.align(Alignment.TopEnd).background(Color(0xCC05070B)).padding(horizontal = 8.dp, vertical = 3.dp))
-            if (fraction != null) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).drawBehind { drawRect(Color(0x33FFFFFF)); drawRect(accent, size = Size(size.width * fraction, size.height)) })
+            if (seen) Badge("Gesehen")
+            if (fraction != null) ProgressBar(fraction, Modifier.align(Alignment.BottomStart).fillMaxWidth())
         }
         Spacer(Modifier.height(8.dp))
         Text("${e.episodeNumber}. " + e.name.ifBlank { "Episode ${e.episodeNumber}" }, style = Txt.CardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)

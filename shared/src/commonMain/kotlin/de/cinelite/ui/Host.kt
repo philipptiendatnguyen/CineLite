@@ -24,6 +24,11 @@ interface PlatformHost {
     val saveFile: ((name: String, text: String) -> Unit)? get() = null
     /** Asks for the notification permission where the system wants one. */
     fun askNotifications() = Unit
+    /** False where no app could open a web address (many projectors have neither browser nor YouTube). */
+    fun canOpen(url: String): Boolean = true
+    /** Local time for the top bar, and what the connected display really offers ("4K HDR"); null shows nothing. */
+    fun clock(): String? = null
+    val displayFormat: String? get() = null
 }
 
 val LocalHost = staticCompositionLocalOf<PlatformHost> { error("PlatformHost not provided") }

@@ -63,6 +63,7 @@ enum class SortBy(val label: String, val param: String) {
 
 /** Everything a category grid can be narrowed by; [params] is the matching TMDB discover query. */
 @Immutable
+@Serializable
 data class BrowseFilter(
     val type: String = "movie",
     val genres: List<Int> = emptyList(),
@@ -111,7 +112,11 @@ enum class ShelfStyle { NORMAL, RANKED }
 
 @Immutable
 @Serializable
-data class Shelf(val id: String, val title: String, val items: List<Media>, val style: ShelfStyle = ShelfStyle.NORMAL)
+data class Shelf(
+    val id: String, val title: String, val items: List<Media>, val style: ShelfStyle = ShelfStyle.NORMAL,
+    /** The same selection as an endless page ("Alle ansehen"); null for fixed lists such as the top ten. */
+    val all: BrowseFilter? = null
+)
 
 @Immutable
 @Serializable
@@ -173,25 +178,25 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
     }
 
     private suspend fun load(): Pair<HubState, Throwable?> = coroutineScope {
-        class Pending(val id: String, val title: String, val style: ShelfStyle, val job: Deferred<Result<List<Media>>>)
-        fun row(id: String, title: String, style: ShelfStyle = ShelfStyle.NORMAL, block: suspend () -> Result<List<Media>>) =
-            Pending(id, title, style, async { block() })
-        fun browse(id: String, title: String, f: BrowseFilter) = row(id, title) { repo.browse(f).map { it.first } }
+        class Pending(val id: String, val title: String, val style: ShelfStyle, val all: BrowseFilter?, val job: Deferred<Result<List<Media>>>)
+        fun row(id: String, title: String, style: ShelfStyle = ShelfStyle.NORMAL, all: BrowseFilter? = null, block: suspend () -> Result<List<Media>>) =
+            Pending(id, title, style, all, async { block() })
+        fun browse(id: String, title: String, f: BrowseFilter) = row(id, title, all = f) { repo.browse(f).map { it.first } }
 
         val jobs = when (this@HubStore.id) {
             HubId.HOME -> listOf(
                 row("trending", "Aktuelle Trends") { repo.trending() },
                 row("top-movies", "Top 10 Filme heute", ShelfStyle.RANKED) { repo.trendingDay("movie") },
                 row("top-series", "Top 10 Serien heute", ShelfStyle.RANKED) { repo.trendingDay("tv") },
-                row("popular-movies", "Beliebte Filme") { repo.popularMovies(1).map { it.first } },
+                row("popular-movies", "Beliebte Filme", all = BrowseFilter()) { repo.popularMovies(1).map { it.first } },
                 browse("action", "Action und Science-Fiction", BrowseFilter(genres = listOf(28, 878), anyGenre = true)),
                 browse("comedy", "Komödien", BrowseFilter(genres = listOf(35))),
-                row("anime", "Anime") { repo.anime(1).map { it.first } },
-                row("acclaimed", "Von der Kritik gefeiert") { repo.topRated("movie") }
+                row("anime", "Anime", all = BrowseFilter(type = "tv", genres = listOf(16), language = "ja")) { repo.anime(1).map { it.first } },
+                row("acclaimed", "Von der Kritik gefeiert", all = BrowseFilter(sort = SortBy.RATING)) { repo.topRated("movie") }
             )
             HubId.MOVIES -> listOf(
                 row("top-movies", "Top 10 Filme heute", ShelfStyle.RANKED) { repo.trendingDay("movie") },
-                row("popular-movies", "Beliebt") { repo.popularMovies(1).map { it.first } },
+                row("popular-movies", "Beliebt", all = BrowseFilter()) { repo.popularMovies(1).map { it.first } },
                 browse("thriller", "Thriller", BrowseFilter(genres = listOf(53))),
                 browse("scifi", "Science-Fiction", BrowseFilter(genres = listOf(878))),
                 browse("drama", "Drama", BrowseFilter(genres = listOf(18))),
@@ -199,11 +204,11 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
                 browse("family", "Familie", BrowseFilter(genres = listOf(10751))),
                 browse("horror", "Horror", BrowseFilter(genres = listOf(27))),
                 browse("docs", "Dokumentation", BrowseFilter(genres = listOf(99))),
-                row("top-rated", "Bestbewertet") { repo.topRated("movie") }
+                row("top-rated", "Bestbewertet", all = BrowseFilter(sort = SortBy.RATING)) { repo.topRated("movie") }
             )
             HubId.SERIES -> listOf(
                 row("top-series", "Top 10 Serien heute", ShelfStyle.RANKED) { repo.trendingDay("tv") },
-                row("popular-series", "Beliebt") { repo.popularSeries(1).map { it.first } },
+                row("popular-series", "Beliebt", all = BrowseFilter(type = "tv")) { repo.popularSeries(1).map { it.first } },
                 browse("drama", "Drama", BrowseFilter(type = "tv", genres = listOf(18))),
                 browse("crime", "Krimi", BrowseFilter(type = "tv", genres = listOf(80))),
                 browse("scifi", "Sci-Fi und Fantasy", BrowseFilter(type = "tv", genres = listOf(10765))),
@@ -211,12 +216,12 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
                 browse("appletv", "Apple TV+", Studios.streaming[0].filter("tv")),
                 browse("netflix", "Netflix", Studios.streaming[1].filter("tv")),
                 browse("hbo", "HBO", Studios.streaming[4].filter("tv")),
-                row("top-rated", "Bestbewertet") { repo.topRated("tv") }
+                row("top-rated", "Bestbewertet", all = BrowseFilter(type = "tv", sort = SortBy.RATING)) { repo.topRated("tv") }
             )
             HubId.ANIME -> {
                 val base = BrowseFilter(type = "tv", genres = listOf(16), language = "ja")
                 listOf(
-                    row("popular", "Beliebt") { repo.anime(1).map { it.first } },
+                    row("popular", "Beliebt", all = base) { repo.anime(1).map { it.first } },
                     browse("rated", "Bestbewertet", base.copy(sort = SortBy.RATING)),
                     browse("new", "Neu gestartet", base.copy(sort = SortBy.NEWEST)),
                     browse("films", "Anime-Filme", base.copy(type = "movie")),
@@ -231,7 +236,7 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
         val done = jobs.map { it to it.job.await() }
         val shelves = done.mapNotNull { (p, r) ->
             val list = r.getOrNull().orEmpty().filter { it.posterPath != null }
-            if (list.isEmpty()) null else Shelf(p.id, p.title, (if (p.style == ShelfStyle.RANKED) list.take(10) else list).map { it.copy(overview = it.overview.take(280)) }, p.style)
+            if (list.isEmpty()) null else Shelf(p.id, p.title, (if (p.style == ShelfStyle.RANKED) list.take(10) else list).map { it.copy(overview = it.overview.take(280)) }, p.style, p.all)
         }
         val hero = shelves.firstOrNull()?.items.orEmpty().filter { it.backdropPath != null && it.overview.isNotBlank() }.take(6)
         HubState(hero, shelves) to done.firstNotNullOfOrNull { it.second.exceptionOrNull() }

@@ -1,7 +1,6 @@
 package de.cinelite.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.background
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,7 +10,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -21,14 +19,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
-import coil3.request.ImageRequest
 import de.cinelite.core.BrowseFilter
 import de.cinelite.core.CineCore
 import de.cinelite.core.HubId
@@ -75,7 +72,7 @@ fun rememberShelves(core: CineCore, state: HubState, active: Set<QuickFilter>): 
 
 @Composable
 fun QuickFilterRow(active: Set<QuickFilter>, onChange: (Set<QuickFilter>) -> Unit) =
-    MediaRowView(if (LocalUi.current.tv) "Auswahl eingrenzen" else null, "quick", QuickFilter.entries, { it.name }, spacing = 10.dp) { _, f ->
+    MediaRowView(null, "quick", QuickFilter.entries, { it.name }, spacing = 8.dp) { _, f ->
         Choice(f.label, f in active) { onChange(if (f in active) active - f else active + f) }
     }
 
@@ -92,10 +89,9 @@ fun StudioRow(title: String, list: List<Studio>, type: String, nav: Navigator) =
 
 @Composable
 private fun TextTile(title: String, hint: String?, onClick: () -> Unit) {
-    val compact = LocalUi.current.compact
-    Tile(onClick, Modifier.width(if (compact) 168.dp else 208.dp).height(if (compact) 84.dp else 96.dp)) {
-        Column(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
-            Text(title, style = Txt.Section, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Tile(onClick, Modifier.width(if (LocalUi.current.compact) 168.dp else 206.dp).height(72.dp)) {
+        Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 14.dp)) {
+            Text(title, style = Txt.CardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (hint != null) Text(hint, style = Txt.Meta, color = Obsidian.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -103,9 +99,15 @@ private fun TextTile(title: String, hint: String?, onClick: () -> Unit) {
 
 @Composable
 fun ShelfRow(page: String, shelf: Shelf, nav: Navigator, onFocused: ((Media) -> Unit)? = null) =
-    MediaRowView(shelf.title, "$page|${shelf.id}", shelf.items, { it.key }) { i, m ->
-        PosterCard(m, { nav.push(Screen.Detail(m)) }, rank = if (shelf.style == ShelfStyle.RANKED) i + 1 else null)
+    MediaRowView(shelf.title, "$page|${shelf.id}", shelf.items, { it.key }, onAll = shelf.all?.let { f -> { nav.push(Screen.Browse(shelf.title, f)) } }) { i, m ->
+        PosterCard(
+            m, { nav.push(Screen.Detail(m)) }, if (onFocused != null) Modifier.onFocusChanged { if (it.hasFocus) onFocused(m) } else Modifier,
+            rank = if (shelf.style == ShelfStyle.RANKED) i + 1 else null
+        )
     }
+
+/** "Film abspielen" where it starts, "Fortsetzen" where it goes on. */
+fun playLabel(m: Media, started: Boolean) = if (started) "Fortsetzen" else if (m.type == "movie") "Film abspielen" else "Serie abspielen"
 
 /** Startseite, Filme, Serien and Anime on touch and desktop. */
 @Composable
@@ -118,14 +120,13 @@ fun HubScreen(core: CineCore, id: HubId, nav: Navigator) {
     val shelves = rememberShelves(core, state, active)
     val progress by core.library.progress.collectAsState(emptyList())
     val fresh by core.episodes.fresh.collectAsState()
-    val wash = rememberWash(state.hero.firstOrNull()?.posterPath)
 
     if (state.shelves.isEmpty() && state.error != null) {
         CenterMessage(state.error.orEmpty(), "Erneut versuchen") { store.refresh(force = true) }
         return
     }
     LazyColumn(
-        Modifier.fillMaxSize().ambient(wash), contentPadding = PaddingValues(bottom = ui.bottom),
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = ui.bottom),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.shelf)
     ) {
         item("hero", "hero") {
@@ -163,7 +164,7 @@ fun FreshRow(core: CineCore, nav: Navigator) {
     val fresh by core.episodes.fresh.collectAsState()
     MediaRowView("Neue Folgen", "home|fresh", fresh.values.toList(), { it.media.key }) { _, e ->
         WideCard(
-            e.media.title, "S${e.season} E${e.episode}" + if (e.name.isNotBlank()) "  ·  ${e.name}" else "", e.media.backdropUrl, null,
+            "${e.media.title} · S${e.season}:E${e.episode}", e.name, e.media.backdropUrl, null,
             { nav.play(PlayTarget(e.media, e.season, e.episode)) }
         )
     }
@@ -185,30 +186,29 @@ private fun Hero(core: CineCore, items: List<Media>, nav: Navigator) {
     }
     BoxWithConstraints(Modifier.fillMaxWidth().hoverable(interaction)) {
         val h = if (ui.compact) (maxWidth * 1.2f).coerceAtMost(560.dp) else (maxWidth * 0.5f).coerceIn(440.dp, 720.dp)
-        val px = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceAtMost(1280)
-        // The picture after this one is decoded ahead of time, so the crossfade never shows a gap.
+        val full = with(LocalDensity.current) { maxWidth.roundToPx() }
+        val px = full.coerceAtMost(1280)
+        val py = (px * (h / maxWidth)).toInt()
+        // The picture after this one is prepared ahead of time, so the change never shows a gap.
         val ctx = LocalPlatformContext.current
         LaunchedEffect(index, px) {
-            items.getOrNull((index + 1) % items.size)?.backdropHiUrl?.let { SingletonImageLoader.get(ctx).enqueue(ImageRequest.Builder(ctx).data(it).size(px, px * 9 / 16).build()) }
+            items.getOrNull((index + 1) % items.size)?.backdropHiUrl?.let { SingletonImageLoader.get(ctx).enqueue(backdropRequest(ctx, it, px, py, ui.compact)) }
         }
         Box(Modifier.fillMaxWidth().height(h)) {
-            if (ui.compact) HorizontalPager(pager, Modifier.fillMaxSize()) { p ->
-                Img(items[p].backdropHiUrl, Modifier.fillMaxSize().backdropScrims(true), px, px * 9 / 16)
-            } else Crossfade(items[index.coerceIn(items.indices)], animationSpec = Tokens.Motion.fade, label = "hero") { cur ->
-                Img(cur.backdropHiUrl, Modifier.fillMaxSize().backdropScrims(false), px, px * 9 / 16, crossfade = 0)
-            }
+            if (ui.compact) HorizontalPager(pager, Modifier.fillMaxSize()) { p -> Backdrop(items[p].backdropHiUrl, Modifier.fillMaxSize(), px, py, compact = true) }
+            else Backdrop(items[index.coerceIn(items.indices)].backdropHiUrl, Modifier.fillMaxSize(), px, py)
             val m = items[index.coerceIn(items.indices)]
             val inList by core.library.inWatchlist(m.key).collectAsState(false)
             Column(
                 Modifier.align(Alignment.BottomStart).padding(start = ui.side, end = ui.side, bottom = 8.dp).widthIn(max = 600.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(m.title, style = if (ui.compact) Txt.HeroCompact else Txt.Hero, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(m.title.uppercase(), style = Txt.hero(m.title, ui.compact), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!ui.compact && m.overview.isNotBlank()) Text(m.overview, style = Txt.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 MetaLine(rememberFacts(core, m))
-                if (!ui.compact && m.overview.isNotBlank()) Text(m.overview, style = Txt.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pill("Abspielen", { nav.play(resumeTarget(core, m)) }, Icons.Filled.PlayArrow, PillKind.PRIMARY)
-                    Pill(if (ui.compact) null else "Watchlist", { core.library.toggleWatchlist(m) }, if (inList) Icons.Filled.Check else Icons.Filled.Add, label = "Watchlist")
+                    Pill(playLabel(m, core.library.progressByKey(m.key) != null), { nav.play(resumeTarget(core, m)) }, Icons.Filled.PlayArrow, PillKind.PRIMARY)
+                    Pill(if (ui.compact) null else "Meine Liste", { core.library.toggleWatchlist(m) }, if (inList) Icons.Filled.Check else Icons.Filled.Add, label = "Meine Liste")
                     Pill(if (ui.compact) null else "Details", { nav.push(Screen.Detail(m)) }, Icons.Filled.Info, label = "Details")
                 }
             }

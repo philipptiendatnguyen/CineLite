@@ -5,8 +5,10 @@ package de.cinelite.ui
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
@@ -16,6 +18,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -45,6 +48,37 @@ class FocusGroup(val tag: String) {
 /** The row or grid a card belongs to; cards save their position here before they open something. */
 val LocalFocusGroup = staticCompositionLocalOf<FocusGroup?> { null }
 
+/**
+ * The way from the top bar into the page below it. Every item of the bar points DOWN at [entry]; from there the
+ * focus goes to the control that was left last, or to the first one the page has named. A geometric search
+ * cannot do this: lists and settings fill the whole screen behind the bar, so nothing lies "below" it.
+ */
+@Stable
+class PageFocus {
+    val entry = FocusRequester()
+    internal var first: FocusRequester? = null
+}
+
+val LocalPageFocus = staticCompositionLocalOf<PageFocus?> { null }
+
+fun Modifier.pageFocus(p: PageFocus): Modifier = focusRequester(p.entry).focusProperties {
+    onExit = { runCatching { p.entry.saveFocusedChild() } }
+    onEnter = {
+        if (requestedFocusDirection == FocusDirection.Down && !runCatching { p.entry.restoreFocusedChild() }.getOrDefault(false))
+            p.first?.let { runCatching { it.requestFocus() } }
+    }
+}.focusGroup()
+
+/** Names [fr] as the first control of the current page. */
+@Composable
+fun FirstControl(fr: FocusRequester) {
+    val page = LocalPageFocus.current ?: return
+    DisposableEffect(page, fr) {
+        page.first = fr
+        onDispose { if (page.first === fr) page.first = null }
+    }
+}
+
 /** Requests focus as soon as the target is attached (frame-synced retries, no fixed delays). */
 suspend fun FocusRequester.requestFocusWhenReady(): Boolean {
     repeat(8) {
@@ -66,7 +100,9 @@ fun rememberAutoFocus(enabled: Boolean): FocusRequester {
 fun Modifier.firstFocus(): Modifier {
     val tv = LocalUi.current.tv
     val take = remember { tv && FocusMemory.tag == null && !FocusMemory.keepNavFocus }
-    return focusRequester(rememberAutoFocus(take))
+    val fr = rememberAutoFocus(take)
+    FirstControl(fr)
+    return focusRequester(fr)
 }
 
 /** A text field swallows UP and DOWN; with a remote that would be a trap. */
