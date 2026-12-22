@@ -45,6 +45,24 @@ object Profiles {
     }
 }
 
+enum class ListFilter(val label: String) { ALL("Alle"), MOVIES("Filme"), SERIES("Serien"), UNSEEN("Ungesehen"), DONE("Fertig") }
+enum class ListSort(val label: String) { ADDED("Zuletzt hinzugefügt"), YEAR("Jahr"), RATING("Bewertung") }
+
+/** What "Meine Liste" shows. The titles come in the order they were added; [started] holds the keys with an open position, [done] those of finished series. */
+fun List<Media>.arranged(filter: ListFilter, sort: ListSort, seen: Set<String>, started: Set<String>, done: Set<String> = emptySet()): List<Media> {
+    val touched = seen.mapTo(HashSet()) { it.split(':').take(2).joinToString(":") }
+    val kept = filter { m ->
+        when (filter) {
+            ListFilter.ALL -> true
+            ListFilter.MOVIES -> m.type == "movie"
+            ListFilter.SERIES -> m.type == "tv"
+            ListFilter.UNSEEN -> m.key !in touched && m.key !in started
+            ListFilter.DONE -> m.key in seen || m.key in done
+        }
+    }
+    return when (sort) { ListSort.ADDED -> kept; ListSort.YEAR -> kept.sortedByDescending { it.year }; ListSort.RATING -> kept.sortedByDescending { it.rating } }
+}
+
 /** "Auf beiden Listen": titles on the watchlists of every selected profile, most recently added first. */
 object Match {
     fun overlap(lists: List<List<Media>>): List<Media> {

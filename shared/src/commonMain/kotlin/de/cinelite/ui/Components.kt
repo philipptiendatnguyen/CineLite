@@ -3,7 +3,7 @@
 package de.cinelite.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -12,14 +12,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.FocusInteraction
-import androidx.compose.foundation.interaction.HoverInteraction
-import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -51,27 +49,30 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.node.ModifierNodeElement
-import androidx.compose.ui.node.invalidateDraw
-import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -84,20 +85,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
-import coil3.request.ImageRequest
-import coil3.request.crossfade
-import coil3.size.Precision
 import de.cinelite.core.Media
 import de.cinelite.core.PartyState
 import de.cinelite.core.PersonRef
 import de.cinelite.core.WatchProgress
 import de.cinelite.core.fraction
 import de.cinelite.core.label
+import de.cinelite.core.minutesLeft
 import de.cinelite.core.ratingText
-import de.cinelite.core.remainingText
+
 import de.cinelite.core.toMedia
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import de.cinelite.core.Badge as News
 
 /** Media keys with an unseen new episode. */
 val LocalFresh = staticCompositionLocalOf { emptySet<String>() }
@@ -114,135 +113,112 @@ object Glyphs {
     val Movie = icon("Movie", "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z")
     val Tv = icon("Tv", "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z")
     val Grid = icon("Grid", "M4 11h5V5H4v6zm0 7h5v-6H4v6zm6 0h5v-6h-5v6zm6 0h5v-6h-5v6zm-6-7h5V5h-5v6zm6-6v6h5V5h-5z")
-    val Bookmark = icon("Bookmark", "M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z")
+    val Mic = icon("Mic", "M12 14c1.7 0 3-1.3 3-3V5c0-1.7-1.3-3-3-3S9 3.3 9 5v6c0 1.7 1.3 3 3 3zm5-3c0 2.8-2.2 5-5 5s-5-2.2-5-5H5c0 3.5 2.6 6.4 6 6.9V21h2v-3.1c3.4-.5 6-3.4 6-6.9h-2z")
+
+    /** Signs for the studio tiles, drawn for this app. */
+    private val brands = mapOf(
+        "b-disney" to icon("Arch", "M2 17a10 10 0 0 1 20 0h-2.2a7.8 7.8 0 0 0-15.6 0zM12 10.5l1.5 3.1 3.4.5-2.4 2.4.5 3.4-3-1.6-3 1.6.5-3.4-2.4-2.4 3.4-.5z"),
+        "b-pixar" to icon("Lamp", "M5 19h11v2H5zM9.6 19v-6.2L6.2 9.2l1.5-1.4 3.9 4.1V19zM8.4 3.2l8.6 1.5 2.6 6.1-3.3 1.9-8.9-5.4z"),
+        "b-marvel" to icon("Shield", "M12 2l8 3v6.2c0 5-3.4 8.8-8 10.8-4.6-2-8-5.8-8-10.8V5zM12 6.5l-1.5 3.2-3.5.5 2.5 2.4-.6 3.5 3.1-1.7 3.1 1.7-.6-3.5 2.5-2.4-3.5-.5z"),
+        "b-lucas" to icon("Spark", "M12 1.5l2.2 8.3 8.3 2.2-8.3 2.2L12 22.5l-2.2-8.3L1.5 12l8.3-2.2z"),
+        "b-hbo" to icon("Ring", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 3.2a5.8 5.8 0 1 1 0 11.6 5.8 5.8 0 0 1 0-11.6zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"),
+        "b-a24" to Movie, "appletv" to Tv,
+        "b-anime" to icon("Blossom", "M12 2.2a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM18.6 7a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM16 14.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM8 14.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM5.4 7a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z")
+    )
+    fun brand(id: String): ImageVector = brands[id] ?: Movie
 }
 
+/** A plain card in the shape of the picture that is on its way, or that does not exist. */
+private class Blank(private val color: Color, private val corner: Float) : Painter() {
+    private var alpha = 1f
+    override val intrinsicSize get() = Size.Unspecified
+    override fun applyAlpha(alpha: Float): Boolean { this.alpha = alpha; return true }
+    override fun DrawScope.onDraw() = drawRoundRect(color, cornerRadius = CornerRadius(corner), alpha = alpha)
+}
+
+/** [width] x [height]: its place on the page. It comes with round corners; nothing around it has to clip it or lie behind it. */
 @Composable
-fun Img(url: String?, modifier: Modifier, widthPx: Int, heightPx: Int, crossfade: Int = 150, description: String? = null) {
+fun Img(url: String?, modifier: Modifier, width: Dp, height: Dp, crossfade: Int = 200, description: String? = null, corner: Dp = Tokens.Radius.corner, shade: Boolean = false) {
     val ctx = LocalPlatformContext.current
-    // A fade per poster would keep the whole screen redrawing while rows scroll in.
-    val fade = if (LocalUi.current.tv) 0 else crossfade
-    val req = remember(url, widthPx, heightPx) {
-        ImageRequest.Builder(ctx).data(url).size(widthPx, heightPx).precision(Precision.INEXACT).crossfade(fade).build()
-    }
-    AsyncImage(model = req, contentDescription = description, contentScale = ContentScale.Crop, modifier = modifier)
+    val density = LocalDensity.current
+    val p = Obsidian
+    val blank = remember(p, density, corner) { Blank(p.Card, with(density) { corner.toPx() }) }
+    val req = remember(url, p, density, width, height, corner) { density.cardRequest(ctx, url, width, height, corner, shade, crossfade) }
+    AsyncImage(req, description, modifier, placeholder = blank, error = blank, contentScale = ContentScale.FillBounds, clipToBounds = false)
 }
 
 /**
- * Hover, press and focus share one answer: a slight scale and a thin ivory frame, [gap] outside the shape. It
- * all happens while drawing, so moving through a row recomposes nothing and adds no layer.
+ * Clickable surface with [lift]; remembers its place in the surrounding row for the way back. [onLong] answers a
+ * long press, a held OK key and the right mouse button. It does not clip its content.
  */
-fun Modifier.lift(interaction: InteractionSource, shape: Shape, scaleTo: Float = Tokens.Motion.SCALE, gap: Dp = 0.dp): Modifier =
-    this then LiftElement(interaction, shape, scaleTo, gap)
-
-private data class LiftElement(val source: InteractionSource, val shape: Shape, val scaleTo: Float, val gap: Dp) : ModifierNodeElement<LiftNode>() {
-    override fun create() = LiftNode(source, shape, scaleTo, gap)
-    override fun update(node: LiftNode) = node.change(source, shape, scaleTo, gap)
-    override fun InspectorInfo.inspectableProperties() { name = "lift" }
-}
-
-private class LiftNode(private var source: InteractionSource, private var shape: Shape, private var scaleTo: Float, private var gap: Dp) : Modifier.Node(), DrawModifierNode {
-    private val scale = Animatable(1f)
-    private val ring = Animatable(0f)
-    private var job: Job? = null
-    private var outline: Outline? = null
-    private var outlineFor = Size.Unspecified
-
-    override fun onAttach() = listen()
-
-    fun change(s: InteractionSource, sh: Shape, to: Float, g: Dp) {
-        val moved = s != source
-        source = s; shape = sh; scaleTo = to; gap = g
-        outline = null
-        if (moved) listen()
-        invalidateDraw()
-    }
-
-    private fun listen() {
-        job?.cancel()
-        job = coroutineScope.launch {
-            var focus = 0; var hover = 0; var press = 0
-            scale.snapTo(1f); ring.snapTo(0f)
-            source.interactions.collect { i ->
-                when (i) {
-                    is FocusInteraction.Focus -> focus++
-                    is FocusInteraction.Unfocus -> focus--
-                    is HoverInteraction.Enter -> hover++
-                    is HoverInteraction.Exit -> hover--
-                    is PressInteraction.Press -> press++
-                    is PressInteraction.Release, is PressInteraction.Cancel -> press--
-                }
-                launch { scale.animateTo(if (press > 0) 0.98f else if (focus > 0 || hover > 0) scaleTo else 1f, Tokens.Motion.focus) }
-                launch { ring.animateTo(if (focus > 0) 1f else if (hover > 0) 0.4f else 0f, tween(110)) }
-            }
-        }
-    }
-
-    override fun ContentDrawScope.draw() {
-        val s = scale.value
-        if (s == 1f) drawContent() else scale(s) { this@draw.drawContent() }
-        val a = ring.value
-        if (a < 0.01f) return
-        val w = Tokens.Motion.frame.toPx()
-        val o = gap.toPx() + w / 2
-        val shown = outline?.takeIf { outlineFor == size }
-            ?: shape.createOutline(Size(size.width + 2 * o, size.height + 2 * o), layoutDirection, this).also { outline = it; outlineFor = size }
-        scale(s) { translate(-o, -o) { drawOutline(shown, Obsidian.Text, alpha = a, style = Stroke(w)) } }
-    }
-}
-
-/** Clickable surface with [lift]; remembers its place in the surrounding row for the way back. */
 @Composable
 fun Tile(
     onClick: () -> Unit, modifier: Modifier = Modifier, shape: Shape = CardShape, fill: Color = Obsidian.Card,
-    scaleTo: Float = Tokens.Motion.SCALE, content: @Composable BoxScope.() -> Unit
+    scaleTo: Float = LocalQuality.current.scale, onLong: (() -> Unit)? = null, content: @Composable BoxScope.() -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val group = LocalFocusGroup.current
+    val long = onLong?.let { { group?.rememberCard(); it() } }
     Box(
-        modifier.lift(interaction, shape, scaleTo).clip(shape).background(fill).hoverable(interaction)
-            .clickable(interaction, indication = null) { group?.rememberCard(); onClick() },
+        modifier.lift(interaction, shape, scaleTo).background(fill, shape).hoverable(interaction).rightClick(long)
+            .combinedClickable(interaction, indication = null, onLongClickLabel = if (long != null) "Schnellansicht" else null, onLongClick = long) { group?.rememberCard(); onClick() },
         content = content
     )
 }
 
-private val BottomShade = Brush.verticalGradient(0.4f to Color.Transparent, 1f to Obsidian.Bg.copy(alpha = 0.94f))
+/** A small target that needs no frame of its own. */
+internal fun Modifier.quietClick(label: String, action: () -> Unit): Modifier = clickable(interactionSource = null, indication = null, onClickLabel = label, role = Role.Button, onClick = action)
 
-/** Small note in the top right corner of a card; only for something the title does not say. */
+private fun Modifier.rightClick(action: (() -> Unit)?): Modifier = if (action == null) this else pointerInput(action) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent()
+            if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) { e.changes.forEach { it.consume() }; action() }
+        }
+    }
+}
+
+/** Small note in the top right corner of a card; only for something the title does not say. [strong]: this one is next. */
 @Composable
-fun BoxScope.Badge(text: String) = Text(
-    text, style = Txt.Meta, color = Obsidian.Text, maxLines = 1,
-    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).background(Obsidian.Bg.copy(alpha = 0.8f), RoundedCornerShape(4.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
+fun BoxScope.Badge(text: String, strong: Boolean = false) = Text(
+    text, style = Txt.Meta, color = if (strong) Obsidian.Bg else Obsidian.Text, maxLines = 1,
+    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).background(if (strong) LocalAccent.current else Obsidian.Bg.copy(alpha = 0.8f), RoundedCornerShape(4.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
+)
+
+/** Watched. */
+@Composable
+fun BoxScope.SeenMark() = Icon(
+    Icons.Filled.Check, "Gesehen", tint = Obsidian.Bg,
+    modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(20.dp).background(Obsidian.Text, CircleShape).padding(3.dp)
 )
 
 /** Heading of a row or a group, with the way to everything in it at the right. */
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier, onAll: (() -> Unit)? = null) =
     Row(modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text(text.uppercase(), style = Txt.Eyebrow, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text(text, style = Txt.Section, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).semantics { heading() })
         if (onAll != null) Text("Alle ansehen →", style = Txt.Meta, maxLines = 1, modifier = Modifier.clip(PillShape).clickable(role = Role.Button, onClick = onAll).padding(horizontal = 8.dp, vertical = 6.dp))
     }
 
 @Composable
-fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp? = LocalUi.current.card, rank: Int? = null, note: String? = null) {
-    val w = with(LocalDensity.current) { (width ?: 160.dp).roundToPx() }
+fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp? = LocalUi.current.card, rank: Int? = null, note: String? = null, seen: Boolean = false, next: Boolean = false) {
     if (rank != null && width != null) {
         // Ranked rail: the number stands beside the poster and is partly covered by it, like a printed chart.
         Box(modifier.width(width * 1.62f)) {
-            Text(
-                "$rank", maxLines = 1, softWrap = false,
-                style = Tokens.text((width.value * 1.2f).toInt(), FontWeight.Normal, Color(0xFF6B5F50), leading = 1f, family = SerifFont),
-                modifier = Modifier.align(Alignment.BottomStart)
-            )
+            // It stands on the lower edge of the poster.
+            Text("$rank", style = Txt.rank(width), maxLines = 1, softWrap = false, modifier = Modifier.paddingFromBaseline(top = width * 1.5f))
             PosterCard(m, onClick, Modifier.align(Alignment.CenterEnd), width, note = note)
         }
         return
     }
+    val w = width ?: 160.dp
+    val over = LocalOverlays.current
     Column(modifier.then(if (width != null) Modifier.width(width) else Modifier)) {
-        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
-            if (m.posterUrl != null) Img(m.posterUrl, Modifier.fillMaxSize(), w, w * 3 / 2, description = m.title)
+        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f), fill = if (m.posterUrl == null) Obsidian.Card else Color.Transparent, onLong = { over.title = m }) {
+            if (m.posterUrl != null) Img(m.posterUrl, Modifier.fillMaxSize(), w, w * 1.5f, description = m.title)
             else Text(m.title, style = Txt.CardTitle, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(10.dp), maxLines = 4)
-            if (m.key in LocalFresh.current) Badge("Neue Folge")
+            if (seen) SeenMark()
+            if (next) Badge("Als Nächstes", strong = true) else if (m.key in LocalFresh.current) Badge(News.EPISODE.label) else if (remember(m.date) { m.isNew() }) Badge(News.NEW.label)
         }
         Spacer(Modifier.height(Tokens.Space.s))
         Text(m.title, style = Txt.CardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -253,19 +229,19 @@ fun PosterCard(m: Media, onClick: () -> Unit, modifier: Modifier = Modifier, wid
     }
 }
 
-/** 16:9 card with one caption line and a thin progress line; used for "Weiterschauen" and new episodes. */
+/** 16:9 card with one caption line, a small [badge] and a thin progress line; used for "Weiterschauen" and new episodes. */
 @Composable
 fun WideCard(
-    title: String, right: String, backdrop: String?, fraction: Float?, onClick: () -> Unit, onRemove: (() -> Unit)? = null,
+    m: Media, title: String, right: String, fraction: Float?, onClick: () -> Unit, onRemove: (() -> Unit)? = null, badge: String? = null,
     width: Dp = LocalUi.current.run { if (compact) 220.dp else if (tv) 206.dp else 264.dp }
 ) {
-    val px = with(LocalDensity.current) { width.roundToPx() }
+    val over = LocalOverlays.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(Modifier.hoverable(interaction).width(width)) {
-        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-            Img(backdrop, Modifier.fillMaxSize(), px, px * 9 / 16, description = title)
-            Box(Modifier.fillMaxSize().background(BottomShade))
+        Tile(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), fill = Color.Transparent, onLong = { over.title = m }) {
+            Img(m.backdropUrl, Modifier.fillMaxSize(), width, width * 0.5625f, description = title, shade = true)
+            if (badge != null) Badge(badge)
             Row(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom
@@ -273,7 +249,7 @@ fun WideCard(
                 Text(title, style = Txt.Meta, color = Obsidian.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(right, style = Txt.Meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = width * 0.4f))
             }
-            if (fraction != null) ProgressBar(fraction, Modifier.align(Alignment.BottomStart).fillMaxWidth())
+            if (fraction != null) ProgressBar(fraction, Modifier.align(Alignment.BottomStart).padding(horizontal = Tokens.Radius.corner).fillMaxWidth())
         }
         if (onRemove != null && hovered) Box(
             Modifier.align(Alignment.TopEnd).padding(6.dp).size(30.dp).clip(CircleShape).background(Color(0xB3000000)).clickable(onClick = onRemove),
@@ -292,17 +268,15 @@ fun ProgressBar(fraction: Float, modifier: Modifier) {
 }
 
 @Composable
-fun ContinueCard(p: WatchProgress, onClick: () -> Unit, onRemove: (() -> Unit)?) = WideCard(
-    p.title + if (p.type == "tv") " · " + p.label() else "", p.remainingText(), p.toMedia().backdropUrl, p.fraction(), onClick, onRemove
-)
+fun ContinueCard(p: WatchProgress, onClick: () -> Unit, onRemove: (() -> Unit)?) =
+    WideCard(p.toMedia(), p.title, p.minutesLeft()?.let { "$it Min." } ?: if (p.positionSeconds == 0L) "Nächste Folge" else "Fortsetzen", p.fraction(), onClick, onRemove, badge = p.label().takeIf { p.type == "tv" })
 
 @Composable
 fun PersonCard(p: PersonRef, onClick: () -> Unit) {
     val size = if (LocalUi.current.compact) 84.dp else 104.dp
-    val px = with(LocalDensity.current) { size.roundToPx() }
     Column(Modifier.width(size), horizontalAlignment = Alignment.CenterHorizontally) {
-        Tile(onClick, Modifier.size(size), CircleShape) {
-            if (p.photoUrl != null) Img(p.photoUrl, Modifier.fillMaxSize(), px, px, description = p.name)
+        Tile(onClick, Modifier.size(size), CircleShape, fill = if (p.photoUrl == null) Obsidian.Card else Color.Transparent) {
+            if (p.photoUrl != null) Img(p.photoUrl, Modifier.fillMaxSize(), size, size, description = p.name, corner = size / 2)
             else Text(p.name.take(1), style = Txt.Title, color = Obsidian.Dim, modifier = Modifier.align(Alignment.Center))
         }
         Spacer(Modifier.height(Tokens.Space.s))
@@ -329,7 +303,7 @@ fun <T> MediaRowView(
     if (ui.tv) RestoreFocus(tag, group.requester)
     Column(Modifier.fillMaxWidth().hoverable(interaction)) {
         if (title != null) SectionTitle(title, Modifier.padding(start = ui.side, end = ui.side, bottom = Tokens.Space.xs), onAll.takeIf { !ui.tv })
-        Box {
+        Box(if (ui.tv) Modifier.clampSides() else Modifier) {
             val spec = if (ui.tv) CenterPivot else LocalBringIntoViewSpec.current
             CompositionLocalProvider(LocalFocusGroup provides group, LocalBringIntoViewSpec provides spec) {
                 LazyRow(
@@ -356,7 +330,7 @@ fun <T> MediaRowView(
 }
 
 @Composable
-private fun BoxScope.RowArrow(icon: ImageVector, label: String, align: Alignment, onClick: () -> Unit) {
+internal fun BoxScope.RowArrow(icon: ImageVector, label: String, align: Alignment, onClick: () -> Unit) {
     Box(
         Modifier.align(align).padding(horizontal = 8.dp).size(44.dp).clip(CircleShape).glass(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -379,7 +353,7 @@ fun Pill(
             .clip(PillShape).background(if (primary) Obsidian.Text else Quiet)
             .then(if (primary) Modifier else Modifier.border(1.dp, Obsidian.Border, PillShape))
             .hoverable(interaction).clickable(interaction, indication = null, enabled = enabled, onClick = onClick)
-            .heightIn(min = if (LocalUi.current.tv) 36.dp else 42.dp).padding(horizontal = if (text == null) 12.dp else 18.dp, vertical = 8.dp),
+            .heightIn(min = if (LocalUi.current.tv) 36.dp else 44.dp).padding(horizontal = if (text == null) 13.dp else 18.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (icon != null) Icon(icon, if (text == null) label else null, tint = fg, modifier = Modifier.size(18.dp))
@@ -388,27 +362,37 @@ fun Pill(
 }
 
 /** Fill of quiet controls; translucent, so they sit on a picture as well as on the canvas. */
-private val Quiet = Obsidian.Card.copy(alpha = 0.72f)
+private val Quiet get() = Obsidian.Card.copy(alpha = 0.72f)
 
 /** One option out of several; the chosen one has a gold edge. */
 @Composable
-fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifier, role: Role? = null, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    Text(
-        label, style = Txt.Meta, color = if (selected) Obsidian.Text else Obsidian.Sub, maxLines = 1,
-        modifier = modifier.lift(interaction, PillShape, gap = 2.dp).clip(PillShape).background(Quiet)
+    Box(
+        modifier.lift(interaction, PillShape, gap = 2.dp).clip(PillShape).background(Quiet)
             .border(1.dp, if (selected) LocalAccent.current else Obsidian.Border, PillShape)
-            .hoverable(interaction).selectable(selected, interaction, indication = null, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
-    )
+            .hoverable(interaction).selectable(selected, interaction, indication = null, role = role, onClick = onClick)
+            .heightIn(min = if (LocalUi.current.compact) 44.dp else 34.dp).padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(label, style = Txt.Meta, color = if (selected) Obsidian.Text else Obsidian.Sub, maxLines = 1) }
 }
 
-/** Wraps where there is room; on a phone it is one line to swipe, so the posters stay in view. */
+/** Wraps where there is room; on a phone it is one line to swipe from edge to edge, so the posters stay in view. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun ChipRow(content: @Composable () -> Unit) {
+fun ChipRow(wrap: Boolean = !LocalUi.current.compact, content: @Composable () -> Unit) {
     val gap = Arrangement.spacedBy(8.dp)
-    if (LocalUi.current.compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = gap) { content() }
-    else FlowRow(horizontalArrangement = gap, verticalArrangement = gap, itemVerticalAlignment = Alignment.CenterVertically) { content() }
+    val side = LocalUi.current.side
+    // Full width on TV: UP and DOWN compare rows by their middle, and that of a long row would lie behind the posters.
+    if (wrap) FlowRow(if (LocalUi.current.tv) Modifier.fillMaxWidth().clampSides() else Modifier, horizontalArrangement = gap, verticalArrangement = gap, itemVerticalAlignment = Alignment.CenterVertically) { content() }
+    else Row(Modifier.bleed(side).fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = side), horizontalArrangement = gap) { content() }
+}
+
+/** Takes back the margin of the parent on both sides. */
+private fun Modifier.bleed(margin: Dp) = layout { m, c ->
+    val by = margin.roundToPx()
+    val p = m.measure(c.copy(maxWidth = c.maxWidth + 2 * by))
+    layout(p.width - 2 * by, p.height) { p.place(-by, 0) }
 }
 
 @Composable
@@ -428,8 +412,7 @@ fun SettingRow(title: String, value: String? = null, modifier: Modifier = Modifi
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     Row(
-        modifier.fillMaxWidth().clip(CardShape).background(if (focused) Obsidian.CardHi else if (hovered) Obsidian.Card else Color.Transparent)
-            .then(if (focused) Modifier.border(Tokens.Motion.frame, Obsidian.Text, CardShape) else Modifier)
+        modifier.fillMaxWidth().lift(interaction, CardShape, scaleTo = 1f).clip(CardShape).background(if (focused) Obsidian.CardHi else if (hovered) Obsidian.Card else Color.Transparent)
             .drawBehind { if (!focused) drawRect(Obsidian.Border, Offset(0f, size.height - 1f), Size(size.width, 1f)) }
             .hoverable(interaction).clickable(interaction, indication = null, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -478,14 +461,17 @@ fun Field(
     }
 }
 
-/** Centred dialog on a solid panel. */
+/** Centred dialog on a solid panel. [held]: a long press opened it, so the key is still down. */
 @Composable
-fun Sheet(onDismiss: () -> Unit, width: Dp = 480.dp, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(onDismiss: () -> Unit, width: Dp = 480.dp, held: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier.padding(20.dp).widthIn(max = width).fillMaxWidth().background(Obsidian.Card, PanelShape).border(1.dp, Obsidian.Border, PanelShape).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp), content = content
-        )
+        RingHost {
+            Column(
+                Modifier.then(if (held) Modifier.ignoreHeldOk() else Modifier).padding(20.dp).widthIn(max = width).fillMaxWidth()
+                    .background(Obsidian.Card, PanelShape).border(1.dp, Obsidian.Border, PanelShape).verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp), content = content
+            )
+        }
     }
 }
 
@@ -539,27 +525,29 @@ fun DimOverlay(dim: Int, warm: Int) {
     })
 }
 
-@Composable
-fun rememberPulse(): State<Float> = rememberInfiniteTransition(label = "pulse")
-    .animateFloat(0.35f, 0.75f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "alpha")
-
-fun Modifier.skeleton(pulse: State<Float>, shape: Shape = CardShape): Modifier = clip(shape).drawBehind { drawRect(Obsidian.CardHi, alpha = pulse.value) }
-
+/** A row that is still loading: plain colour, nothing moves. */
 @Composable
 fun SkeletonRow() {
-    val pulse = rememberPulse()
     val ui = LocalUi.current
-    Column(Modifier.padding(horizontal = ui.side)) {
-        Box(Modifier.width(160.dp).height(18.dp).skeleton(pulse))
+    Column(Modifier.padding(horizontal = ui.side).clearAndSetSemantics { }) {
+        Box(Modifier.width(160.dp).height(18.dp).background(Obsidian.Card, CardShape))
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { repeat(7) { Box(Modifier.width(ui.card).aspectRatio(2f / 3f).skeleton(pulse)) } }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { repeat(7) { Box(Modifier.width(ui.card).aspectRatio(2f / 3f).background(Obsidian.Card, CardShape)) } }
     }
 }
 
+/** A turning arc; only its layer moves. */
 @Composable
 fun Loading(modifier: Modifier = Modifier) {
-    val pulse = rememberPulse()
-    Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Box(Modifier.width(120.dp).height(3.dp).skeleton(pulse, PillShape)) }
+    val turn = rememberInfiniteTransition(label = "loading").animateFloat(0f, 360f, infiniteRepeatable(tween(800, easing = LinearEasing)), label = "turn")
+    val fade = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { fade.animateTo(1f, Tokens.Motion.fade) }
+    val accent = LocalAccent.current
+    Box(modifier.fillMaxWidth().padding(24.dp).semantics { contentDescription = "Wird geladen" }, contentAlignment = Alignment.Center) {
+        Spacer(Modifier.size(28.dp).graphicsLayer { rotationZ = turn.value; alpha = fade.value }.drawBehind {
+            drawArc(accent, 0f, 280f, useCenter = false, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+        })
+    }
 }
 
 @Composable

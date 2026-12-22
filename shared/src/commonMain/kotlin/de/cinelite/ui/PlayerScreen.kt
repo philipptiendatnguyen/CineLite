@@ -54,6 +54,8 @@ import de.cinelite.core.PlayTarget
 import de.cinelite.core.PlaybackSession
 import de.cinelite.core.PlayerJs
 import de.cinelite.core.Route
+import de.cinelite.core.StallWatch
+import de.cinelite.core.nowMillis
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -93,6 +95,8 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
     var audioRefused by remember(session) { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(host.kind != HostKind.DESKTOP) }
     var tools by remember { mutableStateOf(false) }
+    val watch = remember(route) { StallWatch() }
+    var stalled by remember(route) { mutableStateOf(false) }
 
     fun refresh() { label = session.label; hasNext = session.nextEpisode() != null }
 
@@ -116,7 +120,16 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
         open { session.failover(reason).also { status = it?.let { r -> "Weiter auf ${r.describe()}" } } }
     }
 
-    fun playNext() { if (session.advance()) open { session.onEpisodeChanged(); session.openNow() ?: session.open() } }
+    fun switchTo(id: String) {
+        if (id == route?.source?.id) return
+        scope.launch { session.switchTo(id).let { r -> if (r == null) status = "Diese Quelle kann den Titel nicht abspielen." else open { r } } }
+    }
+
+    fun playNext() {
+        if (!session.advance()) return
+        scope.launch { session.onEpisodeChanged() }
+        open { session.openNow() ?: session.open() }
+    }
 
     LaunchedEffect(session) {
         open { session.openNow() ?: session.open() }
@@ -125,6 +138,7 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
     }
     // "Weiter auf …" explains a switch that already happened; it does not have to stay.
     LaunchedEffect(status, started) { if (started && status != null) { delay(4_000); status = null } }
+    LaunchedEffect(watch) { while (true) { delay(2_000); stalled = !paused && watch.stalled(nowMillis()) } }
     // Web players in foreign frames may stay silent, so a missing signal is offered as a choice, not acted on.
     LaunchedEffect(route) {
         if (route == null) return@LaunchedEffect
@@ -174,6 +188,7 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
         ended = u.ended
         offer = session.offer(u.ended)
         u.paused?.let { p ->
+            watch.report(u.currentTime, !p, nowMillis())
             if (p != paused) {
                 paused = p
                 val percent = if (session.duration > 0) session.position * 100.0 / session.duration else 0.0
@@ -244,7 +259,7 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
                     Pill(if (host.kind == HostKind.DESKTOP) "Vollbild (F)" else "Vollbild", ::toggleFullscreen)
                 }
             }
-            if (tools && r != null) PictureAndSound(core, cfg, audioRefused, onNextSource = { failover("übersprungen") }.takeIf { session.canFailover })
+            if (tools && r != null) PictureAndSound(core, cfg, audioRefused, r.source.id, ::switchTo)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -263,7 +278,8 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
             }
         }
         val skipTo = offer.skipTo
-        if (r != null && (upNext || skipTo != null || status != null)) {
+        val stuck = stalled && session.canFailover
+        if (r != null && (upNext || skipTo != null || status != null || stuck)) {
             Row(
                 Modifier.fillMaxWidth().background(Obsidian.Bg)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
@@ -273,18 +289,20 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
             ) {
                 Text(
                     when {
-                        upNext -> if (cfg.autoplayNext) "Nächste Folge in $countdown s" else "Nächste Folge"
+                        upNext -> session.nextLabel.orEmpty() + if (cfg.autoplayNext) " startet in $countdown s" else ""
                         status != null -> status.orEmpty()
+                        stuck -> "Die Wiedergabe steht."
                         else -> label
                     },
                     style = Txt.CardTitle, maxLines = 2, modifier = Modifier.weight(1f)
                 )
                 when {
                     upNext -> {
-                        Pill("Jetzt ansehen", ::playNext, Icons.Filled.PlayArrow, PillKind.PRIMARY)
                         Pill("Abbrechen", { cancelled = here })
+                        Pill("Nächste Folge", ::playNext, Icons.Filled.PlayArrow, PillKind.PRIMARY)
                     }
                     status != null && session.canFailover && !started -> Pill("Nächste Quelle", { failover("keine Wiedergabe") }, kind = PillKind.PRIMARY)
+                    stuck -> Pill("Nächste Quelle", { failover("steht") }, kind = PillKind.PRIMARY)
                     skipTo != null -> Pill("Intro überspringen", { session.onSkipped(); offer = offer.copy(skipTo = null); controller.run(PlayerJs.control("seekTo", skipTo.toInt())) }, kind = PillKind.PRIMARY)
                 }
             }
@@ -294,13 +312,18 @@ fun PlayerScreen(core: CineCore, target: PlayTarget, onExit: () -> Unit, onOpenS
 
 const val COUNTDOWN = 10
 
-/** Evening settings within reach of the film: picture brightness, warmth and dialogue volume. */
+/** Within reach of the film: which source plays, picture brightness, warmth and dialogue volume. */
 @Composable
-private fun PictureAndSound(core: CineCore, cfg: DeviceConfig, audioRefused: Boolean, onNextSource: (() -> Unit)?) {
+private fun PictureAndSound(core: CineCore, cfg: DeviceConfig, audioRefused: Boolean, source: String, onSource: (String) -> Unit) {
+    val sources = core.router.enabled()
     Row(
         Modifier.fillMaxWidth().background(Obsidian.Bg).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (sources.size > 1) {
+            sources.forEach { s -> Choice(s.name, s.id == source) { onSource(s.id) } }
+            Spacer(Modifier.padding(4.dp))
+        }
         Stepper("Abdunkeln", cfg.dim, 0..70, 10, "%") { v -> core.settings.update { it.copy(dim = v) } }
         Stepper("Wärme", cfg.warm, 0..60, 10, "%") { v -> core.settings.update { it.copy(warm = v) } }
         Spacer(Modifier.padding(4.dp))
@@ -308,6 +331,5 @@ private fun PictureAndSound(core: CineCore, cfg: DeviceConfig, audioRefused: Boo
             Choice(NightAudio.label(m), cfg.nightAudio == m) { core.settings.update { it.copy(nightAudio = m) } }
         }
         if (audioRefused) Text("Diese Quelle erlaubt keine Tonbearbeitung.", style = Txt.Meta)
-        onNextSource?.let { Pill("Andere Quelle", it) }
     }
 }

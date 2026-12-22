@@ -3,6 +3,7 @@
 package de.cinelite.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -22,9 +23,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -37,6 +38,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,12 +48,19 @@ import de.cinelite.core.BrowseFilter
 import de.cinelite.core.CineCore
 import de.cinelite.core.Genres
 import de.cinelite.core.HistoryEntry
+import de.cinelite.core.Languages
+import de.cinelite.core.ListFilter
+import de.cinelite.core.ListSort
 import de.cinelite.core.Match
 import de.cinelite.core.Media
 import de.cinelite.core.SortBy
 import de.cinelite.core.Studios
+import de.cinelite.core.arranged
 import de.cinelite.core.chronological
+import de.cinelite.core.departmentText
 import de.cinelite.core.filmography
+import de.cinelite.core.isoDate
+import de.cinelite.core.nextUnseen
 import de.cinelite.core.nowMillis
 import de.cinelite.core.toMedia
 import kotlinx.coroutines.async
@@ -74,8 +83,9 @@ fun PosterGrid(tag: String, modifier: Modifier = Modifier, top: Dp = LocalUi.cur
         LaunchedEffect(state) {
             snapshotFlow {
                 val i = state.layoutInfo
-                i.totalItemsCount > 0 && (i.visibleItemsInfo.lastOrNull()?.index ?: 0) >= i.totalItemsCount - 14
-            }.distinctUntilChanged().collect { if (it) near() }
+                // The count, so that every page that arrives asks anew: it may still not fill the screen.
+                if ((i.visibleItemsInfo.lastOrNull()?.index ?: 0) >= i.totalItemsCount - 14) i.totalItemsCount else 0
+            }.distinctUntilChanged().collect { if (it > 0) near() }
         }
     }
     CompositionLocalProvider(LocalFocusGroup provides group, LocalBringIntoViewSpec provides if (ui.tv) CenterPivot else LocalBringIntoViewSpec.current) {
@@ -88,18 +98,23 @@ fun PosterGrid(tag: String, modifier: Modifier = Modifier, top: Dp = LocalUi.cur
     }
 }
 
-private fun LazyGridScope.wide(key: String, content: @Composable () -> Unit) = item(key, { GridItemSpan(maxLineSpan) }, key) { content() }
+/** A full-width line. Its controls are no cards: whoever left the page from here starts at the top again. */
+private fun LazyGridScope.wide(key: String, content: @Composable () -> Unit) =
+    item(key, { GridItemSpan(maxLineSpan) }, key) { CompositionLocalProvider(LocalFocusGroup provides null) { content() } }
 
-private fun LazyGridScope.posters(list: List<Media>, nav: Navigator, prefix: String = "", note: (Media) -> String? = { null }) =
-    items(list, { prefix + it.key }, contentType = { "poster" }) { m -> PosterCard(m, { nav.push(Screen.Detail(m)) }, width = null, note = note(m)) }
+private fun LazyGridScope.posters(list: List<Media>, nav: Navigator, prefix: String = "", seen: Set<String> = emptySet(), next: String? = null, note: (Media) -> String? = { null }, onOpen: () -> Unit = {}) =
+    items(list, { prefix + it.key }, contentType = { "poster" }) { m -> PosterCard(m, { onOpen(); nav.push(Screen.Detail(m)) }, width = null, note = note(m), seen = m.key in seen, next = m.key == next) }
 
-/** [editable]: the Kategorien tab with all filters; otherwise one fixed selection (studio, mood). */
+/** [start] null: the Kategorien tab with all filters, as they were left; otherwise one fixed selection (studio, mood). */
 @Composable
-fun BrowseScreen(core: CineCore, screen: Screen, title: String, start: BrowseFilter, editable: Boolean, nav: Navigator) {
-    val model = nav.model(screen) { BrowseModel(core, core.uiScope, start) }
+fun BrowseScreen(core: CineCore, screen: Screen, title: String, start: BrowseFilter?, nav: Navigator) {
+    val model = nav.model(screen) {
+        val c = core.settings.value
+        BrowseModel(core, core.uiScope, start ?: c.filters[c.browseType] ?: BrowseFilter(c.browseType), keep = start == null)
+    }
     PosterGrid("grid|" + screen.id, onNearEnd = model::loadMore) {
         wide("title") { Text(title, style = Txt.Title) }
-        wide("filters") { if (editable) FilterBar(model) else TypeAndSort(model) }
+        wide("filters") { if (start == null) FilterBar(model) else TypeAndSort(title, model) }
         posters(model.items, nav)
         when {
             model.loading -> wide("loading") { Loading() }
@@ -110,41 +125,68 @@ fun BrowseScreen(core: CineCore, screen: Screen, title: String, start: BrowseFil
 }
 
 @Composable
-private fun TypeAndSort(model: BrowseModel) {
+private fun TypeAndSort(title: String, model: BrowseModel) {
     val f = model.filter
     ChipRow {
-        // Networks exist for series only, so a studio page swaps to the matching film provider.
-        val studio = (Studios.streaming + Studios.anime).firstOrNull { s -> (f.provider != null && s.provider == f.provider) || (f.network != null && s.network == f.network) || (f.company != null && s.company == f.company) }
+        // Networks exist for series only, so the page of a service swaps to the matching film provider.
+        val studio = Studios.of(title, f)
         if (studio != null) listOf("movie" to "Filme", "tv" to "Serien").forEachIndexed { i, (t, l) ->
             Choice(l, f.type == t, if (i == 0) Modifier.firstFocus() else Modifier) { model.change(studio.filter(t).copy(sort = f.sort)) }
         }
-        SortBy.entries.forEachIndexed { i, s -> Choice(s.label, f.sort == s, if (studio == null && i == 0) Modifier.firstFocus() else Modifier) { model.change(f.copy(sort = s)) } }
+        SortChips(model, if (studio == null) Modifier.firstFocus() else Modifier)
     }
+}
+
+@Composable
+private fun SortChips(model: BrowseModel, first: Modifier = Modifier) {
+    val f = model.filter
+    SortBy.entries.filter { it != SortBy.TRENDING || f.canTrend }.forEachIndexed { i, s -> Choice(s.label, f.sort == s, if (i == 0) first else Modifier) { model.change(f.copy(sort = s)) } }
 }
 
 @Composable
 private fun FilterBar(model: BrowseModel) {
     val f = model.filter
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val over = LocalOverlays.current
+    val decades = remember { (isoDate(nowMillis()).take(3).toInt() downTo 195).map { it * 10 to "${it * 10}er" } }
+    // One group: DOWN goes through both rows before it leaves for the posters.
+    Column(Modifier.focusGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ChipRow {
-            Choice("Filme", f.type == "movie", Modifier.firstFocus()) { model.change(BrowseFilter("movie", sort = f.sort, maxRuntime = f.maxRuntime)) }
-            Choice("Serien", f.type == "tv") { model.change(BrowseFilter("tv", sort = f.sort)) }
-            SortBy.entries.forEach { s -> Choice(s.label, f.sort == s) { model.change(f.copy(sort = s)) } }
+            Choice("Filme", f.type == "movie", Modifier.firstFocus()) { model.open("movie") }
+            Choice("Serien", f.type == "tv") { model.open("tv") }
+            SortChips(model)
         }
         ChipRow {
-            Genres.of(f.type).forEach { (id, name) ->
-                Choice(name, id in f.genres) { model.change(f.copy(genres = if (id in f.genres) f.genres - id else f.genres + id)) }
+            Facet("Genre", Genres.of(f.type), f.genres, many = true) { id -> model.change(f.copy(genres = if (id in f.genres) f.genres - id else f.genres + id)) }
+            Facet("Jahrzehnt", decades, listOfNotNull(f.decade)) { model.change(f.copy(decade = it.takeIf { d -> d != f.decade })) }
+            Facet("Sprache", Languages, listOfNotNull(f.language)) { model.change(f.copy(language = it.takeIf { l -> l != f.language })) }
+            Facet("Bewertung", listOf(6.0 to "ab 6", 7.0 to "ab 7", 8.0 to "ab 8"), listOfNotNull(f.minRating)) { model.change(f.copy(minRating = it.takeIf { r -> r != f.minRating })) }
+            val makers = Studios.streaming.map { it.filter(f.type).run { provider to network } to it.name }
+            Facet("Anbieter", makers, listOf(f.provider to f.network).filter { it.first != null || it.second != null }) { (p, n) ->
+                val off = f.provider == p && f.network == n
+                model.change(f.copy(provider = p.takeIf { !off }, network = n.takeIf { !off }))
+            }
+            if (f.type == "movie") Facet("Länge", listOf(95 to "unter 95 Min.", 120 to "unter 2 Std."), listOfNotNull(f.maxRuntime)) { model.change(f.copy(maxRuntime = it.takeIf { m -> m != f.maxRuntime })) }
+            if (f != BrowseFilter(f.type, sort = f.sort)) Pill("Zurücksetzen", { model.change(BrowseFilter(f.type, sort = f.sort)); over.settle() }, Icons.Filled.Close)
+        }
+    }
+}
+
+/** One filter: says what is chosen and opens a panel with the options. [many]: several at once, else a choice closes it. */
+@Composable
+private fun <T> Facet(name: String, options: List<Pair<T, String>>, chosen: List<T>, many: Boolean = false, onToggle: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val now = options.filter { it.first in chosen }.joinToString(", ") { it.second }
+    Choice(if (now.isEmpty()) "$name  ▾" else "$name: $now", now.isNotEmpty()) { open = true }
+    if (open) Sheet({ open = false }, 560.dp) {
+        Text(name, style = Txt.Section)
+        val gap = Arrangement.spacedBy(8.dp)
+        val first = remember { options.indexOfFirst { it.first in chosen }.coerceAtLeast(0) }
+        FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
+            options.forEachIndexed { i, (v, label) ->
+                Choice(label, v in chosen, if (i == first) Modifier.focusRequester(rememberAutoFocus(LocalUi.current.tv)) else Modifier) { onToggle(v); if (!many) open = false }
             }
         }
-        ChipRow {
-            Studios.streaming.forEach { s ->
-                val want = s.filter(f.type)
-                val on = if (f.type == "tv") f.network == want.network && want.network != null else f.provider == want.provider && want.provider != null
-                Choice(s.name, on) { model.change(f.copy(provider = if (on) null else want.provider, network = if (on) null else want.network)) }
-            }
-            if (f.type == "movie") listOf(95, 120).forEach { m -> Choice("Unter $m Min.", f.maxRuntime == m) { model.change(f.copy(maxRuntime = if (f.maxRuntime == m) null else m)) } }
-            Choice("Ab 7,5 Punkten", f.minRating != null) { model.change(f.copy(minRating = if (f.minRating == null) 7.5 else null)) }
-        }
+        if (many) Pill("Fertig", { open = false }, kind = PillKind.PRIMARY)
     }
 }
 
@@ -152,37 +194,70 @@ private fun FilterBar(model: BrowseModel) {
 fun SearchScreen(core: CineCore, nav: Navigator, focus: FocusRequester) {
     val ui = LocalUi.current
     val model = nav.model(Screen.Search) { SearchModel(core, core.uiScope) }
-    LaunchedEffect(model) { snapshotFlow { model.query }.debounce(300).distinctUntilChanged().collect { model.search(it) } }
+    val listen = LocalHost.current.listen
+    val cfg by core.settings.config.collectAsState()
+    val page = LocalPageFocus.current
+    LaunchedEffect(model) { snapshotFlow { model.query }.debounce(250).distinctUntilChanged().collect { model.search(it) } }
     LaunchedEffect(Unit) { if (FocusMemory.tag != "grid|search" && !FocusMemory.keepNavFocus) focus.requestFocusWhenReady() }
     FirstControl(focus)
     val fm = LocalFocusManager.current
+    // The first chip below the field, or the chosen one. The nearest to its middle would be the last: "forget all searches".
+    val chip = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     // On TV the field is read-only until OK: a keyboard opened by focus alone catches UP and DOWN and is a trap.
     var typing by remember { mutableStateOf(!ui.tv) }
     Column(Modifier.fillMaxSize().padding(top = ui.top)) {
-        OutlinedTextField(
+        Row(Modifier.padding(horizontal = ui.side), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { OutlinedTextField(
             value = model.query, onValueChange = { model.query = it },
-            placeholder = { Text("Titel suchen", style = Txt.Body, color = Obsidian.Dim) },
+            placeholder = { Text("Filme, Serien und Personen", style = Txt.Body, color = Obsidian.Dim) },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Obsidian.Sub) },
             trailingIcon = { if (model.query.isNotEmpty() && !ui.tv) Pill(null, { model.query = "" }, Icons.Filled.Close, label = "Leeren") },
             singleLine = true, readOnly = !typing, shape = PillShape, colors = fieldColors(), textStyle = Txt.Section,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (ui.tv) fm.moveFocus(FocusDirection.Down) else fm.clearFocus() }),
-            modifier = Modifier.padding(horizontal = ui.side).fillMaxWidth().focusRequester(focus).remoteLeavesField()
-                .onFocusChanged { if (ui.tv && !it.isFocused) typing = false }
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (!ui.tv) fm.clearFocus() else if (!chip.requestFocus()) fm.moveFocus(FocusDirection.Down) }),
+            modifier = Modifier.weight(1f).focusRequester(focus).remoteLeavesField(chip)
+                .onFocusChanged { if (it.isFocused) page?.group = null else if (ui.tv) typing = false }
                 .onPreviewKeyEvent { e ->
                     val open = e.key == Key.DirectionCenter || e.key == Key.Enter && !typing
                     if (open && e.type == KeyEventType.KeyUp) { typing = true; keyboard?.show() }
                     open
                 }
         )
-        PosterGrid("grid|search", top = 20.dp) {
-            when {
-                model.loading && model.results.isEmpty() -> wide("l") { Loading() }
-                model.error != null -> wide("e") { Text(model.error.orEmpty(), style = Txt.Body) }
-                model.query.trim().length >= 2 && model.results.isEmpty() && !model.loading -> wide("n") { Text("Keine Treffer für „${model.query.trim()}“.", style = Txt.Body) }
+            if (listen != null) Pill(null, { listen { model.query = it } }, Glyphs.Mic, label = "Sprachsuche")
+        }
+        val hits = model.hits
+        val asked = model.query.trim().length >= 2
+        val recent = cfg.searches[cfg.activeProfile].orEmpty()
+        val over = LocalOverlays.current
+        val shown = remember(hits, model.kind) { hits.titles.filter { it.type == model.kind } }
+        PosterGrid("grid|search", top = 16.dp) {
+            if (!asked) {
+                if (recent.isNotEmpty()) wide("recent") {
+                    ChipRow {
+                        recent.forEachIndexed { i, q -> Choice(q, false, if (i == 0) Modifier.focusRequester(chip) else Modifier) { model.query = q } }
+                        Pill(null, { core.settings.update { it.copy(searches = it.searches - it.activeProfile) }; over.settle() }, Icons.Filled.Close, label = "Verlauf leeren")
+                    }
+                }
+                if (model.trending.isNotEmpty()) wide("trend") { SectionTitle("Gerade beliebt") }
+                posters(model.trending, nav)
+                return@PosterGrid
             }
-            posters(model.results, nav)
+            if (hits.titles.isNotEmpty() || hits.people.isNotEmpty()) wide("kinds") {
+                ChipRow {
+                    listOf("movie" to "Filme", "tv" to "Serien", "person" to "Personen").forEach { (k, l) ->
+                        val n = if (k == "person") hits.people.size else hits.titles.count { it.type == k }
+                        Choice("$l  $n", model.kind == k, if (model.kind == k) Modifier.focusRequester(chip) else Modifier, Role.Tab) { model.kind = k }
+                    }
+                }
+            }
+            when {
+                model.loading && hits.titles.isEmpty() && hits.people.isEmpty() -> wide("l") { Loading() }
+                model.error != null -> wide("e") { Text(model.error.orEmpty(), style = Txt.Body) }
+                model.loading -> Unit
+                (if (model.kind == "person") hits.people.size else shown.size) == 0 -> wide("n") { Text("Keine Treffer für „${model.query.trim()}“.", style = Txt.Body) }
+            }
+            if (model.kind == "person") items(hits.people, { "p:" + it.id }, contentType = { "person" }) { p -> PersonCard(p) { model.keep(); over.person = p } }
+            else posters(shown, nav, onOpen = model::keep)
         }
     }
 }
@@ -190,30 +265,39 @@ fun SearchScreen(core: CineCore, nav: Navigator, focus: FocusRequester) {
 /** Own list, or everything that is on the lists of all chosen profiles; the history of the profile below. */
 @Composable
 fun WatchlistScreen(core: CineCore, nav: Navigator) {
-    val list by core.library.watchlist.collectAsState(emptyList())
-    val history by core.library.history.collectAsState(emptyList())
+    val list by core.library.watchlist.collectAsState(core.library.watchlistNow())
+    val history by core.library.history.collectAsState(core.library.historyNow())
     val me by core.library.active.collectAsState()
     val doc by core.library.doc.collectAsState()
     val profiles by core.library.profiles.collectAsState(emptyList())
+    val seen by core.library.seen.collectAsState(core.library.seenNow())
+    val progress by core.library.progress.collectAsState(core.library.progressNow())
     var others by remember(me) { mutableStateOf(emptySet<String>()) }
-    val shown = remember(list, others, doc) { if (others.isEmpty()) list else Match.overlap(listOf(list) + others.map { core.library.watchlistNow(it) }) }
+    var filter by rememberSaveable { mutableStateOf(ListFilter.ALL) }
+    var sort by rememberSaveable { mutableStateOf(ListSort.ADDED) }
+    val done by produceState(emptySet<String>(), list, seen, filter == ListFilter.DONE) { if (filter == ListFilter.DONE) value = core.repo.finished(list, seen) }
+    val shown = remember(list, others, doc, filter, sort, seen, progress, done) {
+        (if (others.isEmpty()) list else Match.overlap(listOf(list) + others.map { core.library.watchlistNow(it) })).arranged(filter, sort, seen, progress.mapTo(HashSet()) { it.mediaKey }, done)
+    }
     // A list behind a PIN stays out of the comparison.
     val choices = profiles.filter { it.id != me && !it.locked }
     PosterGrid("grid|watchlist") {
         wide("title") {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Watchlist", style = Txt.Title)
+            Column(Modifier.focusGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Meine Liste", style = Txt.Title)
+                ChipRow { ListFilter.entries.forEachIndexed { i, f -> Choice(f.label, filter == f, if (i == 0) Modifier.firstFocus() else Modifier) { filter = f } } }
                 ChipRow {
-                    Pill("Zufallswahl", { nav.push(Screen.Roulette) }, Icons.Filled.Refresh, modifier = Modifier.firstFocus())
+                    ListSort.entries.forEach { s -> Choice(s.label, sort == s) { sort = s } }
                     choices.forEach { p -> Choice("Auch bei ${p.name}", p.id in others) { others = if (p.id in others) others - p.id else others + p.id } }
+                    Pill("Zufallswahl", { nav.push(Screen.Roulette) }, Icons.Filled.Refresh)
                 }
                 if (others.isNotEmpty()) Text(if (others.size == 1) "Auf beiden Listen" else "Auf allen ${others.size + 1} Listen", style = Txt.Section)
             }
         }
         if (shown.isEmpty()) wide("empty") {
-            Text(if (others.isEmpty()) "Noch leer. Mit „Meine Liste“ auf der Seite eines Titels landet er hier." else "Kein gemeinsamer Titel.", style = Txt.Body)
+            Text(if (others.isNotEmpty()) "Kein gemeinsamer Titel." else if (list.isEmpty()) "Noch leer. Mit „Meine Liste“ auf der Seite eines Titels landet er hier." else "Mit diesem Filter bleibt nichts übrig.", style = Txt.Body)
         }
-        posters(shown, nav, "w:")
+        posters(shown, nav, "w:", seen)
         if (history.isNotEmpty() && others.isEmpty()) {
             wide("hist") { SectionTitle("Zuletzt gesehen", Modifier.padding(top = 16.dp)) }
             items(history.take(60), { "h:" + it.media.key }, contentType = { "poster" }) { h -> PosterCard(h.media, { nav.push(Screen.Detail(h.media)) }, width = null, note = h.note()) }
@@ -244,11 +328,11 @@ fun PersonScreen(core: CineCore, s: Screen.Person, nav: Navigator) {
     PosterGrid("grid|" + s.id) {
         wide("head") {
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                if (p?.photoUrl != null) Img(p.photoUrl, Modifier.width(if (ui.compact) 96.dp else 150.dp).aspectRatio(2f / 3f).clip(CardShape), 300, 450, description = p.name)
+                val w = if (ui.compact) 96.dp else 150.dp
+                if (p?.photoUrl != null) Img(p.photoUrl, Modifier.width(w).aspectRatio(2f / 3f), w, w * 1.5f, description = p.name)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                     Text(p?.name ?: s.name, style = Txt.Title)
-                    val dept = when (p?.department) { "Acting" -> "Schauspiel"; "Directing" -> "Regie"; "Writing" -> "Drehbuch"; "Production" -> "Produktion"; else -> null }
-                    MetaLine(listOfNotNull(dept, p?.birthday?.take(4)?.let { "geboren $it" }))
+                    MetaLine(listOfNotNull(departmentText(p?.department), p?.birthday?.take(4)?.let { "geboren $it" }))
                     if (!p?.biography.isNullOrBlank()) Text(p.biography, style = Txt.Body, maxLines = if (ui.compact) 6 else 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 720.dp))
                 }
             }
@@ -268,20 +352,19 @@ fun FranchiseScreen(core: CineCore, s: Screen.Franchise, nav: Navigator) {
     val c = model.franchise
     val films = remember(c) { c?.chronological().orEmpty() }
     val done = films.count { it.key in seen }
+    val next = films.nextUnseen(seen)
     PosterGrid("grid|" + s.id) {
         wide("head") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(c?.name ?: s.name, style = Txt.Title)
                 if (films.isNotEmpty()) MetaLine(listOf("${films.size} Filme", "$done gesehen"))
                 if (!c?.overview.isNullOrBlank()) Text(c.overview, style = Txt.Body, modifier = Modifier.widthIn(max = 720.dp))
-                films.firstOrNull { it.key !in seen && it.year.isNotEmpty() }?.let { next ->
-                    Pill(if (done == 0) "Mit „${next.title}“ anfangen" else "Weiter mit „${next.title}“", { nav.play(resumeTarget(core, next)) }, Icons.Filled.PlayArrow, PillKind.PRIMARY, Modifier.firstFocus())
-                }
+                if (next != null) Pill(if (done == 0) "Mit „${next.title}“ anfangen" else "Weiter mit „${next.title}“", { nav.play(resumeTarget(core, next)) }, Icons.Filled.PlayArrow, PillKind.PRIMARY, Modifier.firstFocus())
             }
         }
         model.error?.let { e -> wide("error") { Text(e, style = Txt.Body) } }
         if (c == null && model.error == null) wide("loading") { Loading() }
-        posters(films, nav) { m -> listOfNotNull(m.year.ifEmpty { "angekündigt" }, if (m.key in seen) "gesehen" else null).joinToString("  ·  ") }
+        posters(films, nav, "", seen, next?.key, { it.year.ifEmpty { "angekündigt" } })
     }
 }
 
@@ -350,9 +433,9 @@ fun RouletteScreen(core: CineCore, nav: Navigator) {
     }
     val result: @Composable () -> Unit = {
         val m = shown
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.width(260.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp), modifier = if (ui.compact) Modifier.fillMaxWidth() else Modifier.width(260.dp)) {
             val s = scale.value
-            if (m != null) Img(m.posterUrl, Modifier.width(200.dp * s).aspectRatio(2f / 3f).clip(CardShape), 400, 600, crossfade = 0, description = m.title)
+            if (m != null) Img(m.posterUrl, Modifier.width(200.dp * s).aspectRatio(2f / 3f), 200.dp, 300.dp, crossfade = 0, description = m.title)
             else Text("Wähle aus, wer mitschaut, und zieh einen Titel.", style = Txt.Body, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 60.dp))
             if (m != null && !spinning) {
                 Text(m.title, style = Txt.Section, textAlign = TextAlign.Center)

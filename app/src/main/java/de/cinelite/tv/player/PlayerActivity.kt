@@ -9,10 +9,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -28,9 +28,14 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -40,16 +45,22 @@ import de.cinelite.core.PartyDriver
 import de.cinelite.core.PlayTarget
 import de.cinelite.core.PlaybackSession
 import de.cinelite.core.PlayerJs
+import de.cinelite.core.Quality
 import de.cinelite.core.Route
+import de.cinelite.core.StallWatch
 import de.cinelite.core.StreamProbe
 import de.cinelite.core.SyncJson
+import de.cinelite.core.clockText
 import de.cinelite.core.maskSecrets
+import de.cinelite.core.seekStep
 import de.cinelite.tv.App
 import de.cinelite.tv.ui.TvFrame
 import de.cinelite.ui.CineTheme
+import de.cinelite.ui.FilmSurface
 import de.cinelite.ui.NightAudioFx
 import de.cinelite.ui.PLAYER_LOG
 import de.cinelite.ui.PlayerChromeClient
+import de.cinelite.ui.RingHost
 import de.cinelite.ui.ShieldWebClient
 import de.cinelite.ui.accentColor
 import de.cinelite.ui.applyPlayerSettings
@@ -69,6 +80,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Full-screen TV player with a Compose overlay on top. Web players run in a WebView that never sees the
@@ -126,6 +139,7 @@ class PlayerActivity : ComponentActivity() {
         buildUi()
         immersive()
         open { session.openNow() ?: session.open() }
+        main.postDelayed(stallTicker, STALL_CHECK_MS)
         ui.launch { session.loadMeta(); refreshHud() }
         ui.launch { core.settings.config.map { it.nightAudio }.distinctUntilChanged().collect { applyAudio(it) } }
     }
@@ -135,8 +149,10 @@ class PlayerActivity : ComponentActivity() {
 
     private fun refreshHud() {
         hud.label = session.label
-        hud.hasNext = session.nextEpisode() != null
+        hud.next = session.nextLabel
         hud.canFailover = session.canFailover
+        hud.sources = core.router.enabled()
+        hud.sourceId = route?.source?.id
     }
 
     // ---- Sources --------------------------------------------------------------------------
@@ -179,6 +195,19 @@ class PlayerActivity : ComponentActivity() {
         open { hud.status = "$name spielt nicht. Nächste Quelle wird gesucht …"; session.failover(reason) }
     }
 
+    /** The film goes on where it is while the other source is asked for the title. */
+    private fun switchTo(id: String) {
+        val name = hud.sources.firstOrNull { it.id == id }?.name ?: return
+        if (id == route?.source?.id) return
+        hud.visible = false
+        hud.status = "$name wird geöffnet …"
+        ui.launch {
+            val r = session.switchTo(id)
+            hud.status = null
+            if (r == null) hud.showToast("$name kann diesen Titel nicht abspielen") else open { r }
+        }
+    }
+
     private fun routePath() = route?.url?.let { runCatching { Uri.parse(it) }.getOrNull() }?.let { "${it.host}${it.path}" }.orEmpty()
 
     private fun retry() {
@@ -191,7 +220,8 @@ class PlayerActivity : ComponentActivity() {
         if (!session.advance()) return
         cancelledNext = null
         hud.visible = false
-        open { session.onEpisodeChanged(); session.openNow() ?: session.open() }
+        ui.launch { session.onEpisodeChanged() }
+        open { session.openNow() ?: session.open() }
     }
 
     private fun skipIntro() {
@@ -214,12 +244,12 @@ class PlayerActivity : ComponentActivity() {
         full = FrameLayout(this).apply { visibility = View.GONE; setBackgroundColor(Color.BLACK); descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS }
         root.addView(full, fill())
         val actions = HudActions(
-            seek = { d -> hud.bump(); command("seek", d, if (d < 0) "−10 s" else "+10 s") },
             toggle = { hud.bump(); command("toggle", 0, null) },
             next = ::playNext,
             cancelNext = { cancelledNext = here(); hud.upNext = false },
             skip = { hud.bump(); skipIntro() },
             failover = { failover("übersprungen") },
+            source = ::switchTo,
             retry = ::retry,
             exit = ::finish
         )
@@ -227,7 +257,9 @@ class PlayerActivity : ComponentActivity() {
             setContent {
                 val accent by core.accentFlow.collectAsState(core.accentHex())
                 val cfg by core.settings.config.collectAsState()
-                CineTheme(accentColor(accent)) { TvFrame(cfg.overscan, navShown = false) { PlayerHud(core, hud, actions) } }
+                CineTheme(cfg.theme, accentColor(accent), Quality.of(cfg.quality, (application as App).lowRam)) {
+                    RingHost { TvFrame(cfg.overscan, navRows = 0) { PlayerHud(core, hud, actions) } }
+                }
             }
         }, fill())
         setContentView(root)
@@ -274,9 +306,7 @@ class PlayerActivity : ComponentActivity() {
         releaseWeb()
         Log.i(PLAYER_LOG, "direct stream -> Media3: ${maskSecrets(stream)}")
         val player = exo ?: buildNativePlayer(this).also { p ->
-            val surface = SurfaceView(this)
-            stage.addView(surface, fill())
-            p.setVideoSurfaceView(surface)
+            stage.addView(FilmSurface(this, p), fill().apply { gravity = Gravity.CENTER })
             p.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) = fail("Stream-Fehler ${error.errorCodeName}")
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -290,6 +320,9 @@ class PlayerActivity : ComponentActivity() {
                         else -> Unit
                     }
                 }
+                override fun onTracksChanged(tracks: Tracks) { hud.audio = p.choices(C.TRACK_TYPE_AUDIO); hud.subs = p.choices(C.TRACK_TYPE_TEXT) }
+                // shortcut: text only, subtitles that are pictures (DVD, Blu-ray) stay invisible; media3-ui's SubtitleView would draw them
+                override fun onCues(cueGroup: CueGroup) { hud.cue = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n") }
             })
             p.addAnalyticsListener(object : AnalyticsListener {
                 override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
@@ -306,6 +339,19 @@ class PlayerActivity : ComponentActivity() {
         player.playWhenReady = true
         main.removeCallbacks(nativeTicker)
         main.postDelayed(nativeTicker, 1_000)
+    }
+
+    private fun ExoPlayer.choices(type: Int): List<TrackChoice> {
+        fun change(block: TrackSelectionParameters.Builder.() -> Unit) { trackSelectionParameters = trackSelectionParameters.buildUpon().apply(block).build() }
+        val tracks = currentTracks.groups.filter { it.type == type && it.isSupported }.mapIndexed { i, g ->
+            val f = g.getTrackFormat(0)
+            val language = f.language?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.GERMAN) }?.takeIf { it.isNotBlank() }
+            TrackChoice(listOfNotNull(language, f.label).distinct().joinToString(" · ").ifEmpty { "Spur ${i + 1}" }, g.isSelected) {
+                change { setTrackTypeDisabled(type, false); setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)) }
+            }
+        }
+        return if (type != C.TRACK_TYPE_TEXT || tracks.isEmpty()) tracks
+        else listOf(TrackChoice("Ohne Untertitel", tracks.none { it.selected }) { change { setTrackTypeDisabled(type, true) } }) + tracks
     }
 
     /** Native progress takes the same way as the web bridge, once a second. */
@@ -348,7 +394,7 @@ class PlayerActivity : ComponentActivity() {
     // ---- Remote control -------------------------------------------------------------------
 
     /**
-     * Nothing on screen: LEFT/RIGHT jump 10 s, OK pauses (or skips the intro while that is offered), UP/DOWN
+     * Nothing on screen: LEFT/RIGHT jump 10 s, further while held, OK pauses (or takes what is offered), UP/DOWN
      * open the panel, BACK leaves. With a panel or card the D-pad moves in it and BACK closes it. Media keys
      * always work.
      */
@@ -372,28 +418,55 @@ class PlayerActivity : ComponentActivity() {
             return true
         }
         if (hud.error != null) return super.dispatchKeyEvent(event)
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_REWIND -> return wind(event, -1)
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> return wind(event, 1)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT ->
+                if (!hud.takesKeys || hud.visible && hud.onBar) return wind(event, if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1)
+        }
         if (code in mediaKeys) {
             if (first) when (code) {
-                KeyEvent.KEYCODE_MEDIA_REWIND -> command("seek", -10, "−10 s")
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> command("seek", 10, "+10 s")
                 KeyEvent.KEYCODE_MEDIA_PLAY -> { hud.markPaused(false); command("play", 0, "Play") }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> { hud.markPaused(true); command("pause", 0, "Pause") }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { hud.markPaused(true); command("pause", 0, null); showHud() }
                 KeyEvent.KEYCODE_MEDIA_NEXT -> playNext()
-                else -> command("toggle", 0, null)
+                else -> { command("toggle", 0, null); showHud() }
             }
             return true
         }
         if (hud.takesKeys) { hud.bump(); return super.dispatchKeyEvent(event) }
         if (code in dpadKeys) {
-            if (first) when (code) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> command("seek", -10, "−10 s")
-                KeyEvent.KEYCODE_DPAD_RIGHT -> command("seek", 10, "+10 s")
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> showHud()
-                else -> if (hud.skipPill) skipIntro() else { command("toggle", 0, null); showHud() }
+            if (first) when {
+                code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN -> showHud()
+                hud.skipPill -> skipIntro()
+                hud.okOffer != null -> failover("steht")
+                else -> { command("toggle", 0, null); showHud() }
             }
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private var steppedAt = 0L
+
+    /** Steps add up while the key is held; the film jumps once, when it is let go. */
+    private fun wind(event: KeyEvent, dir: Int): Boolean {
+        main.removeCallbacks(jump)
+        if (event.action != KeyEvent.ACTION_DOWN) { jump.run(); return true }
+        if (event.repeatCount == 0 || event.eventTime - steppedAt >= STEP_MS) {
+            steppedAt = event.eventTime
+            hud.pending += dir * seekStep(event.eventTime - event.downTime)
+            hud.bump()
+            if (!hud.visible) hud.showToast((if (hud.pending < 0) "−" else "+") + abs(hud.pending) + " s" + if (hud.duration > 0) "  ·  " + clockText(hud.position()) else "")
+        }
+        // A window that opens in between keeps the release of the key.
+        main.postDelayed(jump, LOST_KEY_MS)
+        return true
+    }
+
+    private val jump = Runnable {
+        val by = hud.pending
+        hud.pending = 0
+        if (by != 0) command("seek", by, null)
     }
 
     private fun showHud() {
@@ -473,7 +546,7 @@ class PlayerActivity : ComponentActivity() {
             else -> if (p.playWhenReady) p.pause() else p.play()
         }
         hud.markPaused(!p.playWhenReady)
-        if (!hud.visible) hud.showToast(label ?: if (p.playWhenReady) "Play" else "Pause")
+        if (!hud.visible && (label != null || cmd != "seek")) hud.showToast(label ?: if (p.playWhenReady) "Play" else "Pause")
     }
 
     // ---- Playback check for web players ---------------------------------------------------
@@ -485,8 +558,17 @@ class PlayerActivity : ComponentActivity() {
     private var hintShown = false
     /** Shown in the error card, so a failure is never just a black picture. */
     private var lastConsoleError: String? = null
+    private var watch = StallWatch()
+
+    private val stallTicker = object : Runnable {
+        override fun run() {
+            hud.stalled = !hud.paused && watch.stalled(SystemClock.uptimeMillis())
+            main.postDelayed(this, STALL_CHECK_MS)
+        }
+    }
 
     private fun resetTracking() {
+        watch = StallWatch()
         pageLoadedAt = 0L; lastEventAt = 0L
         lastBridgePaused = null; lastConsoleError = null
         hintShown = false
@@ -590,6 +672,7 @@ class PlayerActivity : ComponentActivity() {
         hud.skipPill = offer.skipTo != null && now < skipUntil
 
         u.paused?.let { p ->
+            watch.report(u.currentTime, !p, now)
             if (p != scrobbledPaused) {
                 if (scrobbledPaused != null) core.trackers.scrobble(if (p) "pause" else "start", current(), percent())
                 scrobbledPaused = p
@@ -665,6 +748,10 @@ class PlayerActivity : ComponentActivity() {
         private const val LOAD_MS = 25_000L
         private const val SWITCH_MS = 8_000L
         private const val SKIP_PILL_MS = 12_000L
+        private const val STALL_CHECK_MS = 2_000L
+        /** A held key steps this often. */
+        private const val STEP_MS = 220L
+        private const val LOST_KEY_MS = 900L
 
         fun newIntent(ctx: Context, t: PlayTarget): Intent =
             Intent(ctx, PlayerActivity::class.java).putExtra(EXTRA_TARGET, SyncJson.encodeToString(PlayTarget.serializer(), t.copy(media = t.media.slim())))

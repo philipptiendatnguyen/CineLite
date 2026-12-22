@@ -10,12 +10,14 @@ import android.view.SurfaceView
 import android.webkit.WebSettings
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -26,12 +28,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import de.cinelite.core.NightAudio
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /** One place that configures Media3 for both Android players. */
 @OptIn(UnstableApi::class)
@@ -41,6 +45,31 @@ fun buildNativePlayer(ctx: Context): ExoPlayer {
         .setAllowCrossProtocolRedirects(true)
         .setUserAgent(WebSettings.getDefaultUserAgent(ctx).replace("; wv", ""))
     return ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http)).build()
+}
+
+/** The picture of [player]. A plain SurfaceView stretches every film to its own shape; this one takes the shape of the film. */
+class FilmSurface(ctx: Context, player: ExoPlayer) : SurfaceView(ctx), Player.Listener {
+    private var shape = 0f
+
+    init {
+        player.addListener(this)
+        player.setVideoSurfaceView(this)
+    }
+
+    override fun onVideoSizeChanged(videoSize: VideoSize) {
+        // Nothing to go by between two films.
+        if (videoSize.height == 0) return
+        shape = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (shape == 0f) setMeasuredDimension(w, h)
+        else if (w > h * shape) setMeasuredDimension((h * shape).roundToInt(), h)
+        else setMeasuredDimension(w, (w / shape).roundToInt())
+    }
 }
 
 /** Same JSON as the web bridge, so progress, skip offers and the watch party do not care who plays. */
@@ -103,7 +132,7 @@ class NightAudioFx(private val player: ExoPlayer) {
     }
 }
 
-/** Direct streams in the touch player: Media3 on a SurfaceView, driven by the same commands as the web view. */
+/** Direct streams in the touch player: Media3, driven by the same commands as the web view. */
 @Composable
 internal fun NativeStreamPlayer(url: String, startSeconds: Long, controller: EmbedController, onMessage: (String) -> Unit, modifier: Modifier) {
     val ctx = LocalContext.current
@@ -147,5 +176,5 @@ internal fun NativeStreamPlayer(url: String, startSeconds: Long, controller: Emb
             player.release()
         }
     }
-    AndroidView(factory = { c -> SurfaceView(c).also { it.keepScreenOn = true; player.setVideoSurfaceView(it) } }, modifier = modifier)
+    Box(modifier, Alignment.Center) { AndroidView({ c -> FilmSurface(c, player).also { it.keepScreenOn = true } }) }
 }

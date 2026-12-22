@@ -29,6 +29,15 @@ interface PlatformHost {
     /** Local time for the top bar, and what the connected display really offers ("4K HDR"); null shows nothing. */
     fun clock(): String? = null
     val displayFormat: String? get() = null
+    /** 2.5 GB of memory or less: small picture cache, no idle motion. */
+    val lowRam: Boolean get() = false
+
+    /** Reports the time of every drawn frame in ms until the returned function is called; null = only the frame clock can tell. */
+    fun watchFrames(onFrame: (Float) -> Unit): (() -> Unit)? = null
+    /** Memory of this app in MB. */
+    fun usedMemoryMb(): Int? = null
+    /** Asks the system for spoken text; null = this device has no such service. */
+    val listen: (((String) -> Unit) -> Unit)? get() = null
 }
 
 val LocalHost = staticCompositionLocalOf<PlatformHost> { error("PlatformHost not provided") }

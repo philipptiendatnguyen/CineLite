@@ -215,11 +215,13 @@ private fun ChromiumView(
 ) {
     val latestMessage by rememberUpdatedState(onMessage)
     val latestKey by rememberUpdatedState(onKey)
+    val latestLock by rememberUpdatedState(lockHost)
     val bridge = remember { PlayerJs.bridge(PlayerJs.SEND_CEF) }
     var problem by remember { mutableStateOf<String?>(null) }
     val latestProblem by rememberUpdatedState<(String?) -> Unit> { problem = it }
 
-    val session = remember(lockHost) {
+    // One browser for every source: a new one would never get into the panel.
+    val session = remember {
         val client = KCEF.newClientBlocking()
         val router = CefMessageRouter.create(CefMessageRouter.CefMessageRouterConfig("cefQuery", "cefQueryCancel"))
         router.addHandler(object : CefMessageRouterHandlerAdapter() {
@@ -263,7 +265,7 @@ private fun ChromiumView(
                 if (scheme != "http" && scheme != "https") return scheme != "about" && scheme != "data" && scheme != "blob"
                 if (AdShield.urlBlocked(uri.host, uri.path)) return true
                 // Server redirects of the provider (e.g. www -> mirror) are allowed; user jumps are not.
-                return frame?.isMain == true && !isRedirect && !Embed.hostAllowed(uri.host, lockHost)
+                return frame?.isMain == true && !isRedirect && !Embed.hostAllowed(uri.host, latestLock)
             }
 
             override fun getResourceRequestHandler(

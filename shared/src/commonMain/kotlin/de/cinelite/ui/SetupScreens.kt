@@ -202,7 +202,7 @@ fun OnboardingScreen(core: CineCore, link: Pair<String, String>?, onDone: () -> 
     }
     var way by remember { mutableStateOf(if (link != null) SetupWay.CODE else ways.first { it != SetupWay.CODE }) }
     fun finish() { if (core.tmdbKey() != null) onDone() }
-    Box(Modifier.fillMaxSize().background(Obsidian.Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScrollPage("CineLite einrichten", top = if (ui.compact) 24.dp else 40.dp) {
             if (ways.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ways.forEach { w -> Choice(w.label, way == w, if (w == ways.first()) Modifier.firstFocus() else Modifier) { way = w } }

@@ -43,7 +43,8 @@ class LibraryStore(dir: String, private val scope: CoroutineScope, startProfile:
     /** Emits after every local (user/player) edit; drives the debounced auto-sync. */
     val localEdits: SharedFlow<Unit> = _localEdits.asSharedFlow()
 
-    private val _events = MutableSharedFlow<LibraryEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    // Grows as needed; a whole season marked at once must fit.
+    private val _events = MutableSharedFlow<LibraryEvent>(extraBufferCapacity = 2_000, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<LibraryEvent> = _events.asSharedFlow()
 
     private val dirty = Channel<Unit>(Channel.CONFLATED)
@@ -182,6 +183,15 @@ class LibraryStore(dir: String, private val scope: CoroutineScope, startProfile:
         _events.tryEmit(LibraryEvent.Watchlist(pid, cur.media, false))
     }
 
+    fun watchlistEntry(key: String): WatchlistEntry? = _active.value.let { p -> _doc.value.of(p).watchlist[slot(p, key)]?.takeIf { !it.deleted } }
+
+    /** Takes a removal back: the title returns to its old place in the list. */
+    fun restoreWatchlist(old: WatchlistEntry) {
+        val pid = _active.value
+        edit { it.putWatchlist(pid, old.media.key, old.copy(updatedAt = stamp(), deleted = false)) }
+        _events.tryEmit(LibraryEvent.Watchlist(pid, old.media, true))
+    }
+
     /** Returns the new state (true = now in the watchlist). */
     fun toggleWatchlist(m: Media): Boolean =
         if (inWatchlistNow(m.key)) { removeWatchlist(m.key); false } else { upsertWatchlist(m); true }
@@ -212,11 +222,16 @@ class LibraryStore(dir: String, private val scope: CoroutineScope, startProfile:
         }
     }
 
-    fun deleteProgress(key: String) {
+    fun deleteProgress(key: String) = hideProgress(key, true)
+
+    /** Takes a removal back. What was watched, and when, is not touched. */
+    fun restoreProgress(key: String) = hideProgress(key, false)
+
+    private fun hideProgress(key: String, gone: Boolean) {
         val pid = _active.value
         val cur = _doc.value.of(pid).progress[slot(pid, key)] ?: return
         val t = stamp()
-        edit { it.putProgress(pid, key, cur.copy(updatedAt = t, deleted = true)) }
+        edit { it.putProgress(pid, key, cur.copy(updatedAt = t, deleted = gone)) }
     }
 
     fun removeHistory(key: String) {
@@ -257,11 +272,34 @@ class LibraryStore(dir: String, private val scope: CoroutineScope, startProfile:
         _events.tryEmit(LibraryEvent.Seen(pid, media, season, episode))
     }
 
-    fun setSeen(media: Media, season: Int?, episode: Int?, on: Boolean) {
+    /** A film marked by hand, or the mark taken back. */
+    fun setSeen(film: Media, on: Boolean) = mark(film, null, listOf(null), on, null)
+
+    /** The same for [episodes] of a series: "Weiterschauen" then shows the first one that is left. */
+    fun setSeen(show: TvDetailDto, season: Int, episodes: List<Int>, on: Boolean) {
+        val m = show.toMedia()
+        val keys = episodes.mapTo(HashSet()) { seenKey(m, season, it) }
+        val seen = if (on) seenNow() + keys else seenNow() - keys
+        mark(m, season, episodes, on, if (on) show.after(season, episodes.max(), seen) else (season to episodes.min()).takeIf { seen.any { it.startsWith(m.key + ":") } })
+    }
+
+    /** One edit for all; only episodes that change are passed on to linked services. An episode that was started and is not among them stays open. */
+    private fun mark(media: Media, season: Int?, episodes: List<Int?>, on: Boolean, next: Pair<Int, Int>?) {
         val pid = _active.value
         val t = stamp()
-        edit { it.copy(seen = it.seen + ("$pid/${seenKey(media, season, episode)}" to SeenEntry(t, t, deleted = !on))) }
-        if (on) _events.tryEmit(LibraryEvent.Seen(pid, media, season, episode))
+        val before = seenNow()
+        val keys = episodes.map { seenKey(media, season, it) }
+        edit { d ->
+            val marked = d.copy(seen = d.seen + keys.associate { "$pid/$it" to SeenEntry(t, t, deleted = !on) })
+            val cur = d.of(pid).progress[slot(pid, media.key)]?.takeIf { !it.deleted }
+            when {
+                cur != null && cur.currentTime > 0 && !(on && seenKey(media, cur.season, cur.episode) in keys) -> marked
+                next != null -> marked.putProgress(pid, media.key, ProgressEntry(media.slim(), next.first, next.second, 0.0, 0.0, t))
+                cur != null -> marked.putProgress(pid, media.key, cur.copy(updatedAt = t, deleted = true))
+                else -> marked
+            }
+        }
+        if (on) episodes.filter { seenKey(media, season, it) !in before }.forEach { _events.tryEmit(LibraryEvent.Seen(pid, media, season, it)) }
     }
 
     /**

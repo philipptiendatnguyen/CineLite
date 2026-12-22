@@ -18,11 +18,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import de.cinelite.core.CineCore
 import de.cinelite.core.Profile
 import de.cinelite.core.Profiles
+import de.cinelite.core.ThemeId
 import kotlinx.coroutines.launch
 
 /** "Wer schaut?" Shown at launch; BACK or Esc keeps the last profile. */
@@ -34,7 +39,7 @@ fun ProfilePicker(core: CineCore, onDone: () -> Unit) {
     var ask by remember { mutableStateOf<Profile?>(null) }
     PlatformBackHandler(true, onDone)
     Column(
-        Modifier.fillMaxSize().background(Obsidian.Bg).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = ui.side),
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = ui.side),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterVertically)
     ) {
         Text("Wer schaut?", style = Txt.Title)
@@ -58,6 +63,48 @@ fun ProfilePicker(core: CineCore, onDone: () -> Unit) {
 
 private fun unlock(core: CineCore, p: Profile, pin: String): Boolean =
     Profiles.pinMatches(core.library.doc.value, p.id, pin).also { if (it) core.selectProfile(p.id) }
+
+/** Who is watching, at the left end of the bar; opens a short list to change that. */
+@Composable
+fun ProfileButton(core: CineCore, nav: Navigator, modifier: Modifier = Modifier) {
+    val me by core.library.activeProfile.collectAsState(core.library.activeProfileNow())
+    var open by remember { mutableStateOf(false) }
+    Box {
+        RoundButton("Profil: ${me.name}", modifier, onClick = { open = true }) { Avatar(me.name, me.avatar, if (LocalUi.current.compact) 34.dp else 28.dp) }
+        if (open) ProfileMenu(core, nav) { open = false }
+    }
+}
+
+@Composable
+private fun ProfileMenu(core: CineCore, nav: Navigator, onClose: () -> Unit) {
+    val ui = LocalUi.current
+    val profiles by core.library.profiles.collectAsState(Profiles.list(core.library.doc.value))
+    val active by core.library.active.collectAsState()
+    var ask by remember { mutableStateOf<Profile?>(null) }
+    fun changed() {
+        onClose()
+        nav.forget()
+        if (nav.tab != Screen.Home || nav.stack.isNotEmpty()) nav.selectTab(Screen.Home)
+    }
+    val below = with(LocalDensity.current) { 46.dp.roundToPx() }
+    Popup(offset = IntOffset(0, below), onDismissRequest = onClose, properties = PopupProperties(focusable = true)) {
+        RingHost {
+            Column(Modifier.width(300.dp).background(Obsidian.Card, PanelShape).border(1.dp, Obsidian.Border, PanelShape).padding(10.dp)) {
+                profiles.forEach { p ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Avatar(p.name, p.avatar, 34.dp)
+                        SettingRow(
+                            p.name, if (p.locked) "mit PIN" else null, if (p.id == active) Modifier.weight(1f).focusRequester(rememberAutoFocus(ui.tv)) else Modifier.weight(1f),
+                            checked = if (p.id == active) true else null
+                        ) { if (p.id == active) onClose() else if (p.locked) ask = p else { core.selectProfile(p.id); changed() } }
+                    }
+                }
+                SettingRow("Profile verwalten") { onClose(); nav.push(Screen.Profiles) }
+            }
+        }
+    }
+    ask?.let { p -> PinSheet(p.name, { ask = null }) { pin -> unlock(core, p, pin).also { if (it) changed() } } }
+}
 
 /** Number pad, so a remote control can enter a PIN without the on-screen keyboard. */
 @Composable
@@ -106,7 +153,7 @@ fun ProfilesScreen(core: CineCore) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Avatar(p.name, p.avatar, 44.dp)
                 SettingRow(
-                    p.name, listOfNotNull(if (p.id == active) "Aktiv" else null, "${core.library.watchlistNow(p.id).size} auf der Watchlist", if (p.locked) "mit PIN" else null).joinToString("  ·  "),
+                    p.name, listOfNotNull(if (p.id == active) "Aktiv" else null, "${core.library.watchlistNow(p.id).size} auf der Liste", if (p.locked) "mit PIN" else null).joinToString("  ·  "),
                     Modifier.weight(1f).then(if (i == 0) Modifier.firstFocus() else Modifier)
                 ) { guarded(p) { if (p.id == active) edit = p else core.selectProfile(p.id) } }
                 val change = { guarded(p) { edit = p } }
@@ -128,6 +175,7 @@ private fun ProfileSheet(core: CineCore, p: Profile, isNew: Boolean, onClose: ()
     var pin by remember { mutableStateOf<String?>(null) }
     var askPin by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
+    var askMain by remember { mutableStateOf(false) }
     val locked = if (pin == null) p.locked else pin!!.isNotEmpty()
     val gap = Arrangement.spacedBy(10.dp)
     Sheet(onClose, 520.dp) {
@@ -142,7 +190,7 @@ private fun ProfileSheet(core: CineCore, p: Profile, isNew: Boolean, onClose: ()
             }
         }
         Text("Akzentfarbe", style = Txt.Meta)
-        AccentRow(accent) { accent = if (accent == it) null else it }
+        AccentRow(accent, core.settings.value.theme) { accent = if (accent == it) null else it }
         FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
             Pill(if (locked) "PIN ändern" else "PIN festlegen", { askPin = true })
             if (locked) Pill("PIN entfernen", { pin = "" })
@@ -155,17 +203,16 @@ private fun ProfileSheet(core: CineCore, p: Profile, isNew: Boolean, onClose: ()
     }
     if (askPin) PinSheet("Neue PIN", { askPin = false }) { pin = it; askPin = false; true }
     if (confirm) ConfirmSheet("${p.name} löschen?", "Watchlist, Verlauf und Fortschritt dieses Profils werden entfernt. Ein Sicherungspunkt wird vorher angelegt.", "Löschen", { confirm = false }) {
-        if (core.library.active.value == p.id) core.selectProfile(Profiles.MAIN)
-        core.library.deleteProfile(p.id)
-        onClose()
+        if (core.deleteProfile(p.id)) onClose() else askMain = true
     }
+    if (askMain) PinSheet(Profiles.list(core.library.doc.value).first().name, { askMain = false }) { pin -> core.deleteProfile(p.id, pin).also { if (it) onClose() } }
 }
 
 @Composable
-fun AccentRow(selected: String?, onPick: (String) -> Unit) {
+fun AccentRow(selected: String?, theme: ThemeId, onPick: (String) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         CineCore.ACCENTS.forEach { hex ->
-            Tile({ onPick(hex) }, Modifier.size(36.dp), CircleShape, accentColor(hex)) {
+            Tile({ onPick(hex) }, Modifier.size(36.dp), CircleShape, accentColor(if (hex == CineCore.DEFAULT_ACCENT) theme.accent else hex)) {
                 if (hex == selected) Icon(Icons.Filled.Check, "Gewählt", tint = Obsidian.Bg, modifier = Modifier.align(Alignment.Center).size(18.dp))
             }
         }

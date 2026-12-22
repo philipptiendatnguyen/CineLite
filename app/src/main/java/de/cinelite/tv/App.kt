@@ -1,5 +1,6 @@
 package de.cinelite.tv
 
+import android.app.ActivityManager
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import coil3.ImageLoader
@@ -11,7 +12,9 @@ import coil3.request.allowRgb565
 import de.cinelite.core.AndroidSecureStore
 import de.cinelite.core.CineCore
 import de.cinelite.core.Media
+import de.cinelite.core.Quality
 import de.cinelite.core.WatchProgress
+import de.cinelite.ui.LOW_RAM_KEEP
 import de.cinelite.ui.buildImageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -34,13 +37,22 @@ class App : Application(), SingletonImageLoader.Factory {
         core.scope.launch(Dispatchers.IO) { core.preload() }
     }
 
-    // Caps for devices with 1-2 GB: pixels live in graphics memory, 15 % memory cache, 50 MB on disk, and at
-    // most two pictures are decoded at once so the interface keeps its cores.
-    override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val tv = MainActivity.isTelevision(this)
-        return buildImageLoader(context, core, File(cacheDir, "img").absolutePath, if (tv) 0.15 else 0.2, if (tv) 50 else 120) {
+    /** Up to 2.5 GB of memory: small picture cache, no motion that shows nothing. */
+    val lowRam: Boolean by lazy {
+        val m = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        Quality.isLowRam(ActivityManager.MemoryInfo().also(m::getMemoryInfo).totalMem, m.isLowRamDevice)
+    }
+
+    // Pixels live in graphics memory, and at most two pictures are decoded at once so the interface keeps its cores.
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        buildImageLoader(context, core, File(cacheDir, "img").absolutePath, lowRam, if (MainActivity.isTelevision(this)) 50 else 120) {
             allowHardware(true).allowRgb565(true).bitmapFactoryMaxParallelism(2)
         }
+
+    /** Coil answers a system that runs short by itself; a small device also lets go of its pictures once nothing of the app is visible. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (lowRam && level >= TRIM_MEMORY_UI_HIDDEN) SingletonImageLoader.get(this).memoryCache?.trimToSize(LOW_RAM_KEEP)
     }
 
     /** One-time import of the database from before 1.0 (cinelite.db). */

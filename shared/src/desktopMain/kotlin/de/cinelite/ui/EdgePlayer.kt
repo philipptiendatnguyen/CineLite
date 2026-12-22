@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,7 +119,8 @@ internal object EdgeRuntime {
 
 /** One WebView2 inside an AWT canvas; all SWT calls run on the runtime's display thread. */
 private class EdgeHost(
-    private val lockHost: String?,
+    /** The provider the page may not leave. */
+    @Volatile var lockHost: String?,
     private val onMessage: (String) -> Unit,
     private val onKey: (PlayerKey) -> Unit,
     private val onProblem: (String?) -> Unit
@@ -308,7 +310,8 @@ internal fun EdgePlayer(
     val latestMessage by rememberUpdatedState(onMessage)
     val latestKey by rememberUpdatedState(onKey)
     var problem by remember { mutableStateOf<String?>(null) }
-    val host = remember(lockHost) {
+    // One web view for every source: a new one would never get into the panel, and finds the profile locked by the old one.
+    val host = remember {
         EdgeHost(
             lockHost,
             onMessage = { p -> SwingUtilities.invokeLater { latestMessage(p) } },
@@ -316,6 +319,7 @@ internal fun EdgePlayer(
             onProblem = { p -> SwingUtilities.invokeLater { if (p != problem) { p?.let { System.err.println("CineLite $it"); controller.onFailure?.invoke(it) }; problem = p } } }
         )
     }
+    SideEffect { host.lockHost = lockHost }
     DisposableEffect(host) {
         controller.exec = host::run
         onDispose {

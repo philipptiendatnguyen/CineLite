@@ -35,8 +35,8 @@ kotlin {
         // Image sampling on top of Skia, used by desktop and iOS.
         getByName("desktopMain").kotlin.srcDir("src/skiaCommon/kotlin")
         iosMain.configure { kotlin.srcDir("src/skiaCommon/kotlin") }
-        // src/serif/font holds the one bundled font (SIL Open Font License, see shared/licenses).
-        getByName("desktopMain").resources.srcDir("src/serif")
+        // src/fonts/font holds the bundled fonts (SIL Open Font License, see shared/licenses).
+        getByName("desktopMain").resources.srcDir("src/fonts")
         getByName("desktopTest").dependencies {
             implementation("com.google.zxing:core:3.5.4")
             implementation(compose.desktop.currentOs) // draws the page in the focus test
@@ -92,7 +92,7 @@ android {
     namespace = "de.cinelite.shared"
     compileSdk = 36
     defaultConfig { minSdk = 24 }
-    sourceSets.getByName("main").res.srcDir("src/serif")
+    sourceSets.getByName("main").res.srcDir("src/fonts")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

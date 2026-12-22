@@ -21,16 +21,21 @@ class EpisodeTracker(private val core: CineCore) {
             .filter { it.type == "tv" }.distinctBy { it.key }.take(40)
     }
 
+    /** Another profile follows other shows. */
+    fun clear() { _fresh.value = emptyMap(); lastCheck = 0 }
+
     /** Returns only episodes that were not announced before, so nobody is notified twice. */
     suspend fun check(force: Boolean = false): List<NewEpisode> {
         val now = nowMillis()
         if (!force && now - lastCheck < 6 * 3600_000L || core.tmdbKey() == null) return emptyList()
         lastCheck = now
+        val me = core.library.active.value
         val seen = core.library.seenNow()
         val found = followed().mapNotNull { m ->
             val d = core.repo.tv(m.id).getOrNull() ?: return@mapNotNull null
             pick(m, d.lastEpisode, seen, core.library.progressByKey(m.key), now)
         }
+        if (core.library.active.value != me) return emptyList()
         _fresh.value = found.associateBy { it.media.key }
         val known = core.settings.value.notified
         val news = found.filter { known[it.media.key] != "${it.season}:${it.episode}" }

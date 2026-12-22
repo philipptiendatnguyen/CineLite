@@ -153,6 +153,8 @@ open class PlayerChromeClient(
 ) : WebChromeClient() {
     override fun onShowCustomView(view: View, callback: CustomViewCallback) = onShowCustom(view, callback)
     override fun onHideCustomView() = onHideCustom()
+    /** Instead of the large grey play sign the system paints over a video that is still loading. */
+    override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
 
     override fun onPermissionRequest(request: PermissionRequest) {
         val granted = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
@@ -199,6 +201,8 @@ fun WebView.applyPlayerSettings() {
             .replace(Regex("""Version/\d+(\.\d+)* """), "")
     }
     setBackgroundColor(Color.BLACK)
+    isVerticalScrollBarEnabled = false
+    isHorizontalScrollBarEnabled = false
     if (Build.VERSION.SDK_INT >= 26) setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
     CookieManager.getInstance().apply {
         setAcceptCookie(true)
@@ -269,15 +273,6 @@ actual fun PlatformEmbedPlayer(
                 fun onEvent(payload: String) { main.post { if (h.alive) latestMessage(payload) } }
             }, PlayerJs.ANDROID_NAME)
             web.installBridge(PlayerJs.bridge(PlayerJs.SEND_ANDROID))
-            web.webViewClient = ShieldWebClient(
-                lockHost, PlayerJs.bridge(PlayerJs.SEND_ANDROID),
-                onMainFrameError = { reason -> controller.onFailure?.invoke("PLAYER · $reason") },
-                onRendererGone = {
-                    h.alive = false
-                    (web.parent as? ViewGroup)?.removeView(web)
-                    web.destroy()
-                }
-            )
             web.webChromeClient = PlayerChromeClient(
                 onShowCustom = { view, callback ->
                     h.customCb = callback
@@ -293,9 +288,6 @@ actual fun PlatformEmbedPlayer(
             )
             root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             root.addView(full, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            controller.exec = { js -> if (h.alive) web.evaluateJavascript(js, null) }
-            h.loadedUrl = url
-            web.loadUrl(url)
             holderRef[0] = h
             root
         },
@@ -303,12 +295,21 @@ actual fun PlatformEmbedPlayer(
             val h = holderRef[0]
             if (h != null && h.alive && h.loadedUrl != url) {
                 h.loadedUrl = url
+                // One per page: it remembers which hosts this source may lead to.
+                h.web.webViewClient = ShieldWebClient(
+                    lockHost, PlayerJs.bridge(PlayerJs.SEND_ANDROID),
+                    onMainFrameError = { reason -> controller.onFailure?.invoke("PLAYER · $reason") },
+                    onRendererGone = {
+                        h.alive = false
+                        (h.web.parent as? ViewGroup)?.removeView(h.web)
+                        h.web.destroy()
+                    }
+                )
                 h.web.loadUrl(url)
             }
         },
         onRelease = {
             val h = holderRef[0] ?: return@AndroidView
-            controller.exec = null
             runCatching { h.customCb?.onCustomViewHidden() }
             h.full.removeAllViews()
             if (h.alive) {
@@ -329,6 +330,8 @@ actual fun PlatformEmbedPlayer(
     )
 
     DisposableEffect(lifecycle) {
+        // Not in the factory: a native player that makes way for this one clears it after that.
+        controller.exec = { js -> holderRef[0]?.takeIf { it.alive }?.web?.evaluateJavascript(js, null) }
         val obs = LifecycleEventObserver { _, e ->
             val h = holderRef[0] ?: return@LifecycleEventObserver
             if (!h.alive) return@LifecycleEventObserver
@@ -339,6 +342,6 @@ actual fun PlatformEmbedPlayer(
             }
         }
         lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs) }
+        onDispose { controller.exec = null; lifecycle.removeObserver(obs) }
     }
 }

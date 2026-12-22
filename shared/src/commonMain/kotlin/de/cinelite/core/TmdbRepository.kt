@@ -8,8 +8,13 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 
@@ -31,7 +36,7 @@ internal val LenientJson = Json { ignoreUnknownKeys = true; coerceInputValues = 
 class TmdbRepository(
     private val http: HttpClient,
     private val key: () -> String?,
-    private val staleOnly: Boolean = false
+    private val lang: () -> Lang = { Lang.DE }
 ) {
 
     private class Entry(val at: Long, val value: Any)
@@ -39,22 +44,16 @@ class TmdbRepository(
     private val mutex = Mutex()
     private val running = HashMap<String, Mutex>()
 
-    /**
-     * Same API answered only from the HTTP disk cache (up to 7 days old, no network): used to paint
-     * the last known catalog instantly on cold start while the network refresh runs (stale-while-revalidate).
-     */
-    val stale: TmdbRepository by lazy { TmdbRepository(http, key, staleOnly = true) }
-
     private suspend fun raw(path: String, params: List<Pair<String, String?>>): String {
         val k = key() ?: throw IllegalStateException("Kein TMDB API-Key hinterlegt.")
         suspend fun fetch(cacheOnly: Boolean) = http.get("https://api.themoviedb.org/3/$path") {
-            parameter("language", "de-DE")
+            parameter("language", lang().code)
             parameter("include_adult", "false")
             params.forEach { (n, v) -> if (v != null) parameter(n, v) }
             if (isV4Token(k)) header(HttpHeaders.Authorization, "Bearer $k") else parameter("api_key", k)
             if (cacheOnly) header(HttpHeaders.CacheControl, "only-if-cached, max-stale=$STALE_SECONDS")
         }
-        val resp = if (staleOnly) fetch(true) else try {
+        val resp = try {
             fetch(false)
         } catch (e: CancellationException) {
             throw e
@@ -69,7 +68,8 @@ class TmdbRepository(
     private companion object { const val STALE_SECONDS = 7 * 24 * 3600 }
 
     /** A page that asks for something a prefetch is already loading waits for that answer instead of asking twice. */
-    private suspend fun <T : Any> cached(key: String, ttl: Long = 300_000L, block: suspend () -> T): Result<T> {
+    private suspend fun <T : Any> cached(name: String, ttl: Long = 300_000L, block: suspend () -> T): Result<T> {
+        val key = lang().name + name
         hit<T>(key, ttl)?.let { return Result.success(it) }
         val turn = mutex.withLock { if (running.size > 100) running.clear(); running.getOrPut(key) { Mutex() } }
         return turn.withLock { hit<T>(key, ttl)?.let { Result.success(it) } ?: fetch(key, block) }
@@ -78,8 +78,9 @@ class TmdbRepository(
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T : Any> hit(key: String, ttl: Long): T? = mutex.withLock { cache[key] }?.takeIf { nowMillis() - it.at < ttl }?.value as T?
 
-    private suspend fun <T : Any> fetch(key: String, block: suspend () -> T): Result<T> {
-        return try {
+    /** Off the main thread, whoever asks: reading the JSON of one title takes a projector 10 ms. */
+    private suspend fun <T : Any> fetch(key: String, block: suspend () -> T): Result<T> = withContext(Dispatchers.Default) {
+        try {
             val fresh = block()
             mutex.withLock {
                 cache.remove(key)
@@ -124,14 +125,11 @@ class TmdbRepository(
             page("discover/tv", "with_genres" to "16", "with_original_language" to "ja", "page" to "$page", "sort_by" to "popularity.desc")
         }.map { p -> p.results.toMediaList("tv") to p.totalPages }
 
-    suspend fun discover(genres: String): Result<List<Media>> =
-        cached("d:$genres") {
-            page("discover/movie", "with_genres" to genres, "sort_by" to "popularity.desc").results.toMediaList("movie")
-        }
-
-    /** One page of a filtered category grid. */
+    /** One page of a filtered category grid. The trend list knows no filters, so a page of it may come back empty. */
     suspend fun browse(f: BrowseFilter, page: Int = 1): Result<Pair<List<Media>, Int>> =
-        cached("b:${f.type}:${f.params()}:$page", 900_000L) {
+        if (f.sort == SortBy.TRENDING) cached("trend:${f.type}:week:$page", 900_000L) { page("trending/${f.type}/week", "page" to "$page") }
+            .map { p -> p.results.toMediaList(f.type).filter(f::matches) to p.totalPages }
+        else cached("b:${f.type}:${f.params()}:$page", 900_000L) {
             get("discover/${f.type}", f.params() + ("page" to "$page"), PageDto.serializer())
         }.map { p -> p.results.toMediaList(f.type) to p.totalPages }
 
@@ -154,15 +152,40 @@ class TmdbRepository(
         page("search/movie", "query" to title, "year" to year).results.toMediaList("movie")
     }
 
-    suspend fun search(query: String): Result<List<Media>> =
-        cached("s:$query", 120_000L) { page("search/multi", "query" to query).results.toMediaList() }
+    suspend fun search(query: String): Result<Hits> = cached("s:$query", 120_000L) {
+        val found = page("search/multi", "query" to query).results
+        Hits(
+            found.toMediaList(),
+            found.filter { it.mediaType == "person" && it.name != null }.distinctBy { it.id }.map { PersonRef(it.id, it.name.orEmpty(), it.profilePath, job = departmentText(it.department).orEmpty()) },
+            found.firstNotNullOfOrNull { it.mediaType } ?: "movie"
+        )
+    }
+
+    suspend fun similar(m: Media): Result<List<Media>> = cached("sim:${m.key}", 900_000L) { page("${m.type}/${m.id}/similar").results.toMediaList(m.type) }
+
+    /** Languages of pictures with words on them, best first; null = without words. */
+    private fun words(): List<String?> = if (lang() == Lang.DE) listOf("de", "en", null) else listOf("en", "de", null)
+
+    private fun extras(certs: String) = listOf(
+        "append_to_response" to "credits,recommendations,videos,images,$certs", "include_video_language" to "de,en",
+        "include_image_language" to words().joinToString(",") { it ?: "null" }
+    )
 
     suspend fun movie(id: Long): Result<MovieDetailDto> = cached("m:$id", 600_000L) {
-        get("movie/$id", listOf("append_to_response" to "credits,recommendations,videos", "include_video_language" to "de,en"), MovieDetailDto.serializer())
+        get("movie/$id", extras("release_dates"), MovieDetailDto.serializer())
     }
 
     suspend fun tv(id: Long): Result<TvDetailDto> = cached("t:$id", 600_000L) {
-        get("tv/$id", listOf("append_to_response" to "credits,recommendations,videos", "include_video_language" to "de,en"), TvDetailDto.serializer())
+        get("tv/$id", extras("content_ratings"), TvDetailDto.serializer())
+    }
+
+    suspend fun info(m: Media): Result<TitleInfo> = if (m.type == "movie") movie(m.id).map { it.info(words()) } else tv(m.id).map { it.info(words()) }
+
+    /** Keys of the series in [list] whose newest episode is in [seen]. Asked anew, because a season may have come out since. */
+    suspend fun finished(list: List<Media>, seen: Set<String>): Set<String> = coroutineScope {
+        list.filter { m -> m.type == "tv" && seen.any { it.startsWith(m.key + ":") } }
+            .map { m -> async { m.key.takeIf { tv(m.id).getOrNull()?.lastEpisode?.let { seenKey(m, it.seasonNumber, it.episodeNumber) in seen } == true } } }
+            .awaitAll().filterNotNull().toSet()
     }
 
     suspend fun season(id: Long, n: Int): Result<SeasonDetailDto> = cached("t:$id:$n", 600_000L) {

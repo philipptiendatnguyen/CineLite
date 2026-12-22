@@ -6,6 +6,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
+/** Colour themes; [accent] applies until a profile picks a colour of its own. */
+enum class ThemeId(val label: String, val accent: String) { GOLD("Obsidian Gold", "D4A86A"), TEAL("Midnight Teal", "4CC3D9") }
+
+/** Language of titles, texts and pictures from TMDB; the app itself speaks German. */
+enum class Lang(val label: String, val code: String) { DE("Deutsch", "de-DE"), EN("Englisch", "en-US") }
+
+/**
+ * What the interface may cost: [scale] of the focused card, [rotate] lets the hero turn by itself, [ahead] is the
+ * number of rows composed before anyone gets there.
+ */
+enum class Quality(val label: String, val scale: Float, val rotate: Boolean, val ahead: Int) {
+    PERFORMANCE("Leistung", 1.02f, false, 1), BALANCED("Ausgewogen", 1.04f, true, 1), CINEMATIC("Kino", 1.06f, true, 2);
+
+    companion object {
+        /** [choice] null = automatic. */
+        fun of(choice: String?, lowRam: Boolean): Quality = entries.firstOrNull { it.name == choice } ?: if (lowRam) PERFORMANCE else BALANCED
+
+        /** Up to 2.5 GB is shared with the system, the video decoder and the web player. */
+        fun isLowRam(totalBytes: Long, flagged: Boolean): Boolean = flagged || totalBytes in 1..2_684_354_560L
+    }
+}
+
 /** Per-device, non-synced settings (secrets live in [SecureStore], never here). */
 @Serializable
 data class DeviceConfig(
@@ -37,8 +59,26 @@ data class DeviceConfig(
     val manualSkipSeconds: Int = 85,
     val episodeAlerts: Boolean = true,
     /** mediaKey -> "season:episode" that was already announced. */
-    val notified: Map<String, String> = emptyMap()
-)
+    val notified: Map<String, String> = emptyMap(),
+    /** A [Quality] name; null = chosen by the memory of the device. */
+    val quality: String? = null,
+    /** Profile id -> [ThemeId] and [Lang] name. */
+    val themes: Map<String, String> = emptyMap(),
+    val langs: Map<String, String> = emptyMap(),
+    /** "movie" / "tv" -> the last choice on the page Kategorien, and which of the two was open. */
+    val filters: Map<String, BrowseFilter> = emptyMap(),
+    val browseType: String = "movie",
+    /** Profile id -> what was searched for last, newest first. */
+    val searches: Map<String, List<String>> = emptyMap(),
+    /** Id of the playback source someone picked in the player, and per [Media.key] the one that played last; both are tried first. */
+    val source: String? = null,
+    val sourceOf: Map<String, String> = emptyMap(),
+    /** Frame times and memory on screen (hidden switch). */
+    val telemetry: Boolean = false
+) {
+    val theme: ThemeId get() = ThemeId.entries.firstOrNull { it.name == themes[activeProfile] } ?: ThemeId.GOLD
+    val lang: Lang get() = Lang.entries.firstOrNull { it.name == langs[activeProfile] } ?: Lang.DE
+}
 
 @Serializable
 data class Overscan(val left: Int = 48, val top: Int = 28, val right: Int = 48, val bottom: Int = 28)

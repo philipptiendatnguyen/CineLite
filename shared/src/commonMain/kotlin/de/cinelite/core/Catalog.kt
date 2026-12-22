@@ -5,10 +5,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -27,39 +32,58 @@ object Genres {
     fun of(type: String) = if (type == "tv") tv else movie
 }
 
-/** A streaming service or studio: [provider] filters films (watch region DE), [network]/[company] filter series. */
+/** A streaming service or studio: [network] filters series, [company] both, [provider] films (watch region DE). "|" means "or". */
 @Immutable
-data class Studio(val id: String, val name: String, val provider: Int? = null, val network: Int? = null, val company: Int? = null) {
+data class Studio(val id: String, val name: String, val provider: Int? = null, val network: String? = null, val company: String? = null) {
     fun filter(type: String): BrowseFilter = when {
-        company != null -> BrowseFilter(type = type, company = company)
         type == "tv" && network != null -> BrowseFilter(type = "tv", network = network)
+        company != null -> BrowseFilter(type = type, company = company)
         else -> BrowseFilter(type = type, provider = provider)
     }
+
+    fun made(f: BrowseFilter): Boolean = filter(f.type).let { it.canTrend == false && it.network == f.network && it.company == f.company && it.provider == f.provider }
 }
 
+/** Ids as listed in TMDB's public exports. */
 object Studios {
     val streaming = listOf(
-        Studio("appletv", "Apple TV+", provider = 350, network = 2552),
-        Studio("netflix", "Netflix", provider = 8, network = 213),
-        Studio("disney", "Disney+", provider = 337, network = 2739),
-        Studio("amazon", "Prime Video", provider = 9, network = 1024),
-        Studio("hbo", "HBO", provider = 1899, network = 49)
+        Studio("appletv", "Apple TV+", provider = 350, network = "2552"),
+        Studio("netflix", "Netflix", provider = 8, network = "213"),
+        Studio("disney", "Disney+", provider = 337, network = "2739"),
+        Studio("amazon", "Prime Video", provider = 9, network = "1024"),
+        Studio("hbo", "HBO", provider = 1899, network = "49")
     )
+    /** The tile row of the start page. */
+    val brands = listOf(
+        Studio("b-disney", "Disney", company = "2|6125", network = "2739"), Studio("b-pixar", "Pixar", company = "3"),
+        Studio("b-marvel", "Marvel", company = "420"), Studio("b-lucas", "Lucasfilm", company = "1"),
+        Studio("b-hbo", "HBO", company = "3268|7429", network = "49"), Studio("b-a24", "A24", company = "41077"), streaming[0], Studio(ANIME, "Anime")
+    )
+    /** Leads to the page of that name instead of a filter. */
+    const val ANIME = "b-anime"
     val anime = listOf(
-        Studio("ghibli", "Studio Ghibli", company = 10342), Studio("mappa", "MAPPA", company = 21444),
-        Studio("ufotable", "ufotable", company = 5887), Studio("madhouse", "Madhouse", company = 3464),
-        Studio("bones", "Bones", company = 2849), Studio("wit", "Wit Studio", company = 31058),
-        Studio("kyoani", "Kyoto Animation", company = 5438), Studio("toei", "Toei Animation", company = 5542)
+        Studio("ghibli", "Studio Ghibli", company = "10342"), Studio("mappa", "MAPPA", company = "21444"),
+        Studio("ufotable", "ufotable", company = "5887"), Studio("madhouse", "Madhouse", company = "3464"),
+        Studio("bones", "Bones", company = "2849"), Studio("wit", "Wit Studio", company = "31058"),
+        Studio("kyoani", "Kyoto Animation", company = "5438"), Studio("toei", "Toei Animation", company = "5542")
     )
 
-    fun byId(id: String?): Studio? = (streaming + anime).firstOrNull { it.id == id }
+    /** Whose page [f] is; the brand of a series page is not told by its network alone, so [name] decides first. */
+    fun of(name: String, f: BrowseFilter): Studio? = (brands + streaming + anime).filter { it.made(f) }.let { l -> l.firstOrNull { it.name == name } ?: l.firstOrNull() }
 }
 
 enum class SortBy(val label: String, val param: String) {
+    TRENDING("Im Trend", "popularity.desc"),
     POPULAR("Beliebt", "popularity.desc"),
-    RATING("Top bewertet", "vote_average.desc"),
+    RATING("Bewertung", "vote_average.desc"),
     NEWEST("Neueste", "date.desc")
 }
+
+/** Original languages worth a filter of their own. */
+val Languages = listOf(
+    "de" to "Deutsch", "en" to "Englisch", "fr" to "Französisch", "es" to "Spanisch", "it" to "Italienisch",
+    "ja" to "Japanisch", "ko" to "Koreanisch", "da" to "Dänisch", "sv" to "Schwedisch"
+)
 
 /** Everything a category grid can be narrowed by; [params] is the matching TMDB discover query. */
 @Immutable
@@ -73,23 +97,36 @@ data class BrowseFilter(
     val sort: SortBy = SortBy.POPULAR,
     val language: String? = null,
     val provider: Int? = null,
-    val network: Int? = null,
-    val company: Int? = null,
-    val minRating: Double? = null
+    val network: String? = null,
+    val company: String? = null,
+    val minRating: Double? = null,
+    /** First year of the decade. */
+    val decade: Int? = null
 ) {
+    /** The trend list can only be narrowed by what its entries carry themselves. */
+    val canTrend: Boolean get() = provider == null && network == null && company == null && maxRuntime == null
+
+    fun matches(m: Media): Boolean =
+        (genres.isEmpty() || if (anyGenre) genres.any { it in m.genreIds } else m.genreIds.containsAll(genres)) &&
+            (language == null || m.originalLanguage == language) && (minRating == null || m.rating >= minRating) &&
+            (decade == null || m.year.toIntOrNull()?.let { it in decade..decade + 9 } == true)
+
     fun params(): List<Pair<String, String?>> = buildList {
         val date = if (type == "tv") "first_air_date" else "primary_release_date"
+        val today = isoDate(nowMillis())
+        if (decade != null) add("$date.gte" to "$decade-01-01")
+        listOfNotNull(decade?.let { "${it + 9}-12-31" }, today.takeIf { sort == SortBy.NEWEST }).minOrNull()?.let { add("$date.lte" to it) }
         add("sort_by" to if (sort == SortBy.NEWEST) "$date.desc" else sort.param)
         if (genres.isNotEmpty()) add("with_genres" to genres.joinToString(if (anyGenre) "|" else ","))
         if (maxRuntime != null) { add("with_runtime.lte" to "$maxRuntime"); add("with_runtime.gte" to "20") }
         language?.let { add("with_original_language" to it) }
         provider?.let { add("with_watch_providers" to "$it"); add("watch_region" to "DE") }
-        network?.let { add("with_networks" to "$it") }
-        company?.let { add("with_companies" to "$it") }
+        network?.let { add("with_networks" to it) }
+        company?.let { add("with_companies" to it) }
         minRating?.let { add("vote_average.gte" to "$it") }
         // Without a vote floor both lists fill up with titles only a handful of people rated.
         if (sort == SortBy.RATING || minRating != null) add("vote_count.gte" to "300")
-        if (sort == SortBy.NEWEST) { add("$date.lte" to isoDate(nowMillis())); add("vote_count.gte" to "20") }
+        else if (sort == SortBy.NEWEST) add("vote_count.gte" to "20")
     }
 }
 
@@ -124,12 +161,13 @@ data class HubState(
     val hero: List<Media> = emptyList(),
     val shelves: List<Shelf> = emptyList(),
     val loading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    /** Media key -> logo, age rating and news of the [hero] titles, so the first frame has them. */
+    val info: Map<String, TitleInfo> = emptyMap()
 )
 
-enum class HubId(val title: String, val file: String) {
-    HOME("Startseite", "hub-home.json"), MOVIES("Filme", "hub-movies.json"),
-    SERIES("Serien", "hub-series.json"), ANIME("Anime", "hub-anime.json")
+enum class HubId(val file: String) {
+    HOME("hub-home.json"), MOVIES("hub-movies.json"), SERIES("hub-series.json"), ORIGINALS("hub-originals.json"), ANIME("hub-anime.json")
 }
 
 /** Keeps only titles that pass every chip; empty rows disappear. */
@@ -148,8 +186,8 @@ fun List<Shelf>.applyQuickFilters(active: Set<QuickFilter>, seen: Set<String>, s
  * Rows of one hub page. The last result is kept as one small JSON file, so the next start paints real
  * content at once and the network refresh runs behind it.
  */
-class HubStore(dir: String, private val repo: TmdbRepository, private val scope: CoroutineScope, val id: HubId) {
-    private val file = JsonFile(dir, id.file)
+class HubStore(dir: String, private val repo: TmdbRepository, private val scope: CoroutineScope, val id: HubId, lang: Lang = Lang.DE) {
+    private val file = JsonFile(dir, if (lang == Lang.DE) id.file else lang.name.lowercase() + "-" + id.file)
     private val _state = MutableStateFlow(
         file.read()?.let { runCatching { SyncJson.decodeFromString(HubState.serializer(), it) }.getOrNull() }?.copy(loading = false, error = null) ?: HubState()
     )
@@ -162,18 +200,22 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
         if (!force && _state.value.shelves.isNotEmpty() && nowMillis() - loadedAt < FRESH_MS) return
         job?.cancel()
         job = scope.launch {
+            // Saved rows are on screen already: the start of the app belongs to them, the network comes after it.
+            if (!force && loadedAt == 0L && _state.value.shelves.isNotEmpty()) delay(QUIET_MS)
             _state.value = _state.value.copy(loading = true, error = null)
             if (force) repo.clearCache()
             val (fresh, error) = load()
-            _state.value = when {
-                fresh.shelves.isNotEmpty() -> {
-                    loadedAt = nowMillis()
-                    runCatching { file.write(SyncJson.encodeToString(HubState.serializer(), fresh)) }
-                    fresh
-                }
-                _state.value.shelves.isNotEmpty() -> _state.value.copy(loading = false)
-                else -> HubState(error = error?.diagnostic("CATALOG") ?: "CATALOG · keine Einträge von TMDB erhalten.")
+            if (fresh.shelves.isEmpty()) {
+                _state.value = if (_state.value.shelves.isNotEmpty()) _state.value.copy(loading = false)
+                else HubState(error = error?.diagnostic("CATALOG") ?: "CATALOG · keine Einträge von TMDB erhalten.")
+                return@launch
             }
+            loadedAt = nowMillis()
+            val known = _state.value.info
+            _state.value = fresh.copy(info = known.filterKeys { k -> fresh.hero.any { it.key == k } })
+            val info = fresh.hero.map { m -> async { repo.info(m).getOrNull()?.let { m.key to it } } }.awaitAll().filterNotNull().toMap()
+            _state.value = fresh.copy(info = info)
+            runCatching { file.write(SyncJson.encodeToString(HubState.serializer(), _state.value)) }
         }
     }
 
@@ -194,6 +236,13 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
                 row("anime", "Anime", all = BrowseFilter(type = "tv", genres = listOf(16), language = "ja")) { repo.anime(1).map { it.first } },
                 row("acclaimed", "Von der Kritik gefeiert", all = BrowseFilter(sort = SortBy.RATING)) { repo.topRated("movie") }
             )
+            // Series the services made or commissioned themselves: TMDB lists them under the network.
+            HubId.ORIGINALS -> Studios.streaming.mapNotNull { it.network }.joinToString("|").let { all ->
+                listOf(
+                    browse("new", "Neue Originals", BrowseFilter(type = "tv", network = all, sort = SortBy.NEWEST)),
+                    browse("best", "Bestbewertete Originals", BrowseFilter(type = "tv", network = all, sort = SortBy.RATING))
+                ) + (Studios.streaming + Studio("hulu", "Hulu", network = "453") + Studio("paramount", "Paramount+", network = "4330")).map { browse(it.id, it.name, it.filter("tv")) }
+            }
             HubId.MOVIES -> listOf(
                 row("top-movies", "Top 10 Filme heute", ShelfStyle.RANKED) { repo.trendingDay("movie") },
                 row("popular-movies", "Beliebt", all = BrowseFilter()) { repo.popularMovies(1).map { it.first } },
@@ -227,9 +276,9 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
                     browse("films", "Anime-Filme", base.copy(type = "movie")),
                     browse("action", "Action", base.copy(genres = listOf(16, 10759))),
                     browse("comedy", "Komödie", base.copy(genres = listOf(16, 35))),
-                    browse("ghibli", "Studio Ghibli", BrowseFilter(company = 10342)),
-                    browse("mappa", "MAPPA", BrowseFilter(type = "tv", company = 21444)),
-                    browse("ufotable", "ufotable", BrowseFilter(type = "tv", company = 5887))
+                    browse("ghibli", "Studio Ghibli", BrowseFilter(company = "10342")),
+                    browse("mappa", "MAPPA", BrowseFilter(type = "tv", company = "21444")),
+                    browse("ufotable", "ufotable", BrowseFilter(type = "tv", company = "5887"))
                 )
             }
         }
@@ -242,7 +291,71 @@ class HubStore(dir: String, private val repo: TmdbRepository, private val scope:
         HubState(hero, shelves) to done.firstNotNullOfOrNull { it.second.exceptionOrNull() }
     }
 
-    private companion object { const val FRESH_MS = 10 * 60_000L }
+    companion object {
+        private const val FRESH_MS = 10 * 60_000L
+        /** Peace for the first seconds of a start with a saved page. */
+        const val QUIET_MS = 1_500L
+    }
+}
+
+/**
+ * "Für dich": rows made from what a profile watched and saved. Worked out on the device from TMDB's recommendations,
+ * kept in one file per profile and renewed once a day or after something new was watched.
+ */
+class ForYou(private val dir: String, private val library: LibraryStore, private val repo: TmdbRepository, private val scope: CoroutineScope, private val lang: () -> Lang) {
+    @Serializable
+    private data class Saved(val at: Long = 0, val seeds: List<String> = emptyList(), val shelves: List<Shelf> = emptyList())
+
+    /** Profile and language, and their rows. */
+    private val rows = MutableStateFlow("" to emptyList<Shelf>())
+    /** Rows of the active profile; empty until there is something to go by. */
+    val shelves: Flow<List<Shelf>> = combine(rows, library.active) { _, _ -> now() }.distinctUntilChanged()
+    fun now(): List<Shelf> = rows.value.let { (of, list) -> if (of.startsWith(library.active.value + "-")) list else emptyList() }
+    private var job: Job? = null
+
+    fun refresh() {
+        job?.cancel()
+        job = scope.launch {
+            val name = library.active.value + "-" + lang().name
+            val file = JsonFile(dir, "foryou-$name.json")
+            val saved = file.read()?.let { runCatching { SyncJson.decodeFromString(Saved.serializer(), it) }.getOrNull() } ?: Saved()
+            if (rows.value.first != name) rows.value = name to saved.shelves
+            val watched = library.historyNow().map { it.media }.distinctBy { it.key }.take(3)
+            val listed = library.watchlistNow().filter { l -> watched.none { it.key == l.key } }.take(2)
+            val seeds = (watched + listed).map { it.key }
+            if (seeds.isEmpty() || seeds == saved.seeds && nowMillis() - saved.at < DAY_MS) return@launch
+            delay(HubStore.QUIET_MS)
+            val related = (watched + listed).map { m -> async { related(m) } }.awaitAll()
+            // Without a connection the old rows stay.
+            if (related.all { it.isEmpty() }) return@launch
+            val known = library.seenNow() + library.historyNow().map { it.media.key } + library.watchlistNow().map { it.key }
+            val fresh = pick(watched.zip(related), related.drop(watched.size), known)
+            rows.value = name to fresh
+            runCatching { file.write(SyncJson.encodeToString(Saved.serializer(), Saved(nowMillis(), seeds, fresh))) }
+        }
+    }
+
+    private suspend fun related(m: Media): List<Media> {
+        val best = (if (m.type == "movie") repo.movie(m.id).map { it.recommendations } else repo.tv(m.id).map { it.recommendations }).getOrNull()?.results?.toMediaList(m.type).orEmpty()
+        return if (best.size >= FULL) best else best + repo.similar(m).getOrNull().orEmpty()
+    }
+
+    companion object {
+        private const val DAY_MS = 86_400_000L
+        private const val FULL = 12
+        /** A shorter row looks like a mistake. */
+        private const val LEAST = 5
+
+        /** One row per watched title, one for the whole list; nothing [known] and nothing twice. */
+        internal fun pick(watched: List<Pair<Media, List<Media>>>, listed: List<List<Media>>, known: Set<String>): List<Shelf> {
+            val used = known.toHashSet()
+            fun take(from: List<Media>) = from.filter { it.posterPath != null && it.key !in used }.distinctBy { it.key }.take(20)
+                .takeIf { it.size >= LEAST }?.map { m -> used += m.key; m.copy(overview = m.overview.take(280)) }
+            val because = watched.mapNotNull { (m, from) -> take(from)?.let { Shelf("because-" + m.key, "Weil du „${m.title}“ gesehen hast", it) } }
+            val mixed = (0 until (listed.maxOfOrNull { it.size } ?: 0)).flatMap { i -> listed.mapNotNull { it.getOrNull(i) } }
+            return because + listOfNotNull(take(mixed)?.let { Shelf("list", "Passend zu deiner Liste", it) })
+        }
+    }
 }
 
 /** `yyyy-MM-dd` (UTC) for an epoch time; avoids a date library for one format. */

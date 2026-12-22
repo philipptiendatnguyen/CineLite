@@ -46,11 +46,13 @@ Add as many as you like under **Einstellungen → Quellen**. CineLite checks the
 
 ## Features
 
-- **Profiles** with their own watchlist, history and optional PIN, a shared "Match" list and a random pick.
+- **Profiles** with their own watchlist, history, theme, language and optional PIN, and a random pick from one or more watchlists.
+- **Two themes** (Obsidian Gold, Midnight Teal) and three quality levels. Devices with little memory start in the lightest one; change it under **Einstellungen → Darstellung**.
 - **Projector settings:** overscan wizard, dimming, warmth, night sound and clearer dialogue.
-- **Playback:** skip intro (community times for anime, a fixed jump otherwise), next episode after a countdown, watched from 90 % on.
+- **Playback:** skip intro (community times for anime, a fixed jump otherwise), next episode after a countdown, watched from 90 % on. Change the source while a film is running; CineLite remembers the one that worked.
 - **Watch party:** a four-character room code keeps devices in step. Needs your own sync server.
-- **Discover:** film series, people, quick filters and suggestions by mood.
+- **Discover:** suggestions from your own history (worked out on the device), studio pages, film series, people, and filters by genre, decade, language and rating.
+- **Quick view:** hold OK, long-press or right-click any poster to play it, save it or mark it as watched.
 - **New episodes** for the series on your watchlist, with optional notifications, and "Weiterschauen" on the Android TV home screen.
 - **Trakt, AniList, Letterboxd:** two-way sync with Trakt and AniList, CSV import from Letterboxd with a preview. Trakt and AniList need the ID of an app you register with them; enter it under **Einstellungen → Trakt, AniList, Letterboxd**.
 
@@ -158,3 +160,5 @@ Set these repository secrets:
 ## Notice
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+The fonts DM Sans and Fraunces are bundled under the SIL Open Font License, see `shared/licenses/`.

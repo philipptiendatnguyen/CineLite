@@ -5,8 +5,14 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import android.text.format.DateFormat
+import android.view.FrameMetrics
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +40,11 @@ class AndroidHost(private val activity: ComponentActivity) : PlatformHost {
         toSave = ""
     }
     private val notify = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private var onHeard: ((String) -> Unit)? = null
+    private val speech = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { onHeard?.invoke(it) }
+        onHeard = null
+    }
 
     private fun fileName(u: Uri): String = activity.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: u.lastPathSegment.orEmpty()
@@ -44,6 +55,23 @@ class AndroidHost(private val activity: ComponentActivity) : PlatformHost {
         if (files) { result -> onPicked = result; runCatching { open.launch(arrayOf("*/*")) } } else null
     override val saveFile: ((String, String) -> Unit)? =
         if (files) { name, text -> toSave = text; runCatching { create.launch(name) } } else null
+
+    override val listen: (((String) -> Unit) -> Unit)? by lazy {
+        val ask = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        if (ask.resolveActivity(activity.packageManager) == null) null
+        else { result -> onHeard = result; runCatching { speech.launch(ask) } }
+    }
+
+    override val lowRam: Boolean get() = (activity.application as App).lowRam
+
+    /** Times from the system's own frame statistics: nothing has to run for them, so watching does not change them. */
+    override fun watchFrames(onFrame: (Float) -> Unit): () -> Unit {
+        val l = Window.OnFrameMetricsAvailableListener { _, m, _ -> onFrame(m.getMetric(FrameMetrics.TOTAL_DURATION) / 1e6f) }
+        activity.window.addOnFrameMetricsAvailableListener(l, Handler(Looper.getMainLooper()))
+        return { activity.window.removeOnFrameMetricsAvailableListener(l) }
+    }
+
+    override fun usedMemoryMb(): Int = (Debug.getPss() shr 10).toInt()
 
     override fun askNotifications() { if (Build.VERSION.SDK_INT >= 33) notify.launch(Manifest.permission.POST_NOTIFICATIONS) }
 

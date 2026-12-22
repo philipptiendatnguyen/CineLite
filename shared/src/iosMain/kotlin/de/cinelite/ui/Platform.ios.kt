@@ -50,7 +50,7 @@ private class BridgeHandler(private val deliver: (String) -> Unit) : NSObject(),
 }
 
 /** Navigation shield: main frame locked to the embed host, ad hosts and new windows cancelled. */
-private class ShieldDelegate(private val lockHost: String?, private val onFailure: (String) -> Unit) : NSObject(), WKNavigationDelegateProtocol {
+private class ShieldDelegate(private val lockHost: () -> String?, private val onFailure: (String) -> Unit) : NSObject(), WKNavigationDelegateProtocol {
     override fun webView(webView: WKWebView, didFailProvisionalNavigation: WKNavigation?, withError: NSError) {
         // -999: replaced by a newer navigation, 204: handed over to the media player. Neither is a failure.
         if (withError.code != -999L && withError.code != 204L) onFailure("PLAYER · ${withError.localizedDescription}")
@@ -70,7 +70,7 @@ private class ShieldDelegate(private val lockHost: String?, private val onFailur
             scheme == "about" || scheme == "blob" || scheme == "data" -> true
             scheme != "http" && scheme != "https" -> false
             AdShield.urlBlocked(url?.host, url?.path) -> false
-            frame.mainFrame && !Embed.hostAllowed(url?.host, lockHost) -> false
+            frame.mainFrame && !Embed.hostAllowed(url?.host, lockHost()) -> false
             else -> true
         }
         decisionHandler(if (allow) WKNavigationActionPolicy.WKNavigationActionPolicyAllow else WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
@@ -91,8 +91,10 @@ actual fun PlatformEmbedPlayer(
 ) {
     val latestMessage by rememberUpdatedState(onMessage)
     val handler = remember { BridgeHandler { latestMessage(it) } }
-    // WKWebView holds its navigationDelegate weakly: keep a strong reference in composition.
-    val delegate = remember(lockHost) { ShieldDelegate(lockHost) { controller.onFailure?.invoke(it) } }
+    val latestLock by rememberUpdatedState(lockHost)
+    // WKWebView holds its navigationDelegate weakly: keep a strong reference in composition. One for every source: a
+    // change of delegate would end the web view's reports.
+    val delegate = remember { ShieldDelegate({ latestLock }) { controller.onFailure?.invoke(it) } }
     val web = remember {
         val config = WKWebViewConfiguration().apply {
             allowsInlineMediaPlayback = true

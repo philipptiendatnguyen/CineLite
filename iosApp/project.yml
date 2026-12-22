@@ -6,8 +6,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "1.1.1"
-    CURRENT_PROJECT_VERSION: "11"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "12"
     SWIFT_VERSION: "5.0"
 targets:
   CineLite:
@@ -16,7 +16,7 @@ targets:
     scheme: {}
     sources:
       - CineLite
-      - path: ../shared/src/serif/font
+      - path: ../shared/src/fonts/font
         buildPhase: resources
     preBuildScripts:
       - name: Compile Kotlin (shared)

@@ -16,10 +16,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.cinelite.core.CineCore
+import de.cinelite.core.Lang
 import de.cinelite.core.Media
 import de.cinelite.core.NightAudio
 import de.cinelite.core.PlayTarget
 import de.cinelite.core.PrefKeys
+import de.cinelite.core.Quality
 import de.cinelite.core.Secrets
 import de.cinelite.core.SnapshotStore
 import de.cinelite.core.SourceConfig
@@ -29,6 +31,7 @@ import de.cinelite.core.SourceStore
 import de.cinelite.core.SyncBackendKind
 import de.cinelite.core.SyncDoc
 import de.cinelite.core.SyncStatus
+import de.cinelite.core.ThemeId
 import de.cinelite.core.TraktCode
 import de.cinelite.core.maskSecrets
 import de.cinelite.core.toMedia
@@ -36,7 +39,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 enum class SettingsId(val title: String) {
-    PROFILES("Profile"), SOURCES("Quellen"), PLAYBACK("Wiedergabe"), PICTURE("Bild und Ton"), SYNC("Synchronisierung"),
+    PROFILES("Profile"), LOOK("Darstellung"), SOURCES("Quellen"), PLAYBACK("Wiedergabe"), PICTURE("Bild und Ton"), SYNC("Synchronisierung"),
     BACKUPS("Sicherungspunkte"), ACCOUNTS("Trakt, AniList, Letterboxd"), TMDB("TMDB-Schlüssel"), SETUP("Einrichtung"), DEVICE("Dieses Gerät")
 }
 
@@ -66,6 +69,7 @@ fun SettingsScreen(core: CineCore, nav: Navigator) {
             SettingsId.entries.forEach { p ->
                 val value = when (p) {
                     SettingsId.PROFILES -> profile.name
+                    SettingsId.LOOK -> "${cfg.theme.label}, Titel und Texte auf ${cfg.lang.label}"
                     SettingsId.SOURCES -> if (sources.isEmpty()) "Noch keine eingerichtet" else sources.filter { it.enabled }.joinToString(", ") { it.name }
                     SettingsId.PLAYBACK -> if (cfg.autoplayNext) "Nächste Folge startet von selbst" else "Nächste Folge auf Knopfdruck"
                     SettingsId.PICTURE -> listOfNotNull(if (cfg.dim > 0) "${cfg.dim} % abgedunkelt" else null, "Ton: ${NightAudio.label(cfg.nightAudio)}").joinToString(", ")
@@ -86,6 +90,7 @@ fun SettingsScreen(core: CineCore, nav: Navigator) {
 @Composable
 fun SettingsPageScreen(core: CineCore, page: SettingsId, nav: Navigator) = when (page) {
     SettingsId.PROFILES -> ProfilesScreen(core)
+    SettingsId.LOOK -> ScrollPage(page.title) { LookPage(core) }
     SettingsId.SOURCES -> ScrollPage(page.title) { SourcesPage(core) }
     SettingsId.PLAYBACK -> ScrollPage(page.title) { PlaybackPage(core) }
     SettingsId.PICTURE -> ScrollPage(page.title) { PicturePage(core) }
@@ -110,11 +115,12 @@ private fun SourcesPage(core: CineCore) {
     val list by core.sources.flow.collectAsState(core.sources.list())
     val health by core.router.health.collectAsState()
     var edit by remember { mutableStateOf<SourceConfig?>(null) }
-    Text("Die oberste erreichbare Quelle spielt. Fällt sie aus, übernimmt die nächste.", style = Txt.Body)
+    val cfg by core.settings.config.collectAsState()
+    Text("Die oberste erreichbare Quelle spielt. Fällt sie aus, übernimmt die nächste. Eine Quelle, die du im Player auswählst, wird danach zuerst versucht, bis du hier die Reihenfolge änderst.", style = Txt.Body)
     Column {
         list.forEachIndexed { i, s ->
             SettingRow(
-                "${i + 1}. ${s.name}", listOfNotNull(SourceKind.label(s.kind), if (!s.enabled) "ausgeschaltet" else healthText(health[s.id])).joinToString("  ·  "),
+                "${i + 1}. ${s.name}", listOfNotNull(SourceKind.label(s.kind), if (!s.enabled) "ausgeschaltet" else healthText(health[s.id]), if (s.enabled && s.id == cfg.source && list.size > 1) "wird zuerst versucht" else null).joinToString("  ·  "),
                 if (i == 0) Modifier.firstFocus() else Modifier
             ) { edit = s }
         }
@@ -156,8 +162,8 @@ private fun SourceSheet(core: CineCore, s: SourceConfig, index: Int, count: Int,
         error?.let { Text(it, style = Txt.Meta, color = Obsidian.Alert) }
         if (index >= 0) FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
             Choice(if (on) "Eingeschaltet" else "Ausgeschaltet", on) { on = !on }
-            if (index > 0) Pill("Nach oben", { core.sources.move(s.id, -1); onClose() })
-            if (index < count - 1) Pill("Nach unten", { core.sources.move(s.id, 1); onClose() })
+            if (index > 0) Pill("Nach oben", { core.moveSource(s.id, -1); onClose() })
+            if (index < count - 1) Pill("Nach unten", { core.moveSource(s.id, 1); onClose() })
             Pill("Entfernen", { core.sources.remove(s.id); onClose() })
         }
         Row(horizontalArrangement = gap) {
@@ -183,10 +189,29 @@ private fun PlaybackPage(core: CineCore) {
         SettingRow("Intro überspringen anbieten", "Genaue Zeiten für Anime, sonst ein fester Sprung", checked = cfg.skipIntro) { core.settings.update { it.copy(skipIntro = !it.skipIntro) } }
     }
     if (cfg.skipIntro) Stepper("Fester Sprung", cfg.manualSkipSeconds, 30..150, 5, " s") { v -> core.settings.update { it.copy(manualSkipSeconds = v) } }
+}
+
+/** Colours and language belong to the profile, the amount of motion to the device. */
+@Composable
+private fun LookPage(core: CineCore) {
+    val cfg by core.settings.config.collectAsState()
+    val general by core.library.prefFlow(PrefKeys.ACCENT_COLOR).collectAsState(core.library.pref(PrefKeys.ACCENT_COLOR))
+    val me = cfg.activeProfile
+    @Composable fun options(content: @Composable () -> Unit) = FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    SectionTitle("Farben von ${core.library.activeProfileNow().name}")
+    options { ThemeId.entries.forEachIndexed { i, t -> Choice(t.label, cfg.theme == t, if (i == 0) Modifier.firstFocus() else Modifier) { core.settings.update { it.copy(themes = it.themes + (me to t.name)) } } } }
     SectionTitle("Akzentfarbe", Modifier.padding(top = 12.dp))
-    val accent by core.accentFlow.collectAsState(core.accentHex())
-    AccentRow(accent) { core.library.setPref(PrefKeys.ACCENT_COLOR, it) }
+    AccentRow(CineCore.normalizeHex(general)?.takeIf { it in CineCore.ACCENTS } ?: CineCore.DEFAULT_ACCENT, cfg.theme) { core.library.setPref(PrefKeys.ACCENT_COLOR, it) }
     if (core.library.activeProfileNow().accent != null) Text("Dieses Profil hat eine eigene Farbe, die Vorrang hat.", style = Txt.Meta, color = Obsidian.Dim)
+    SectionTitle("Sprache der Titel und Texte", Modifier.padding(top = 12.dp))
+    options { Lang.entries.forEach { l -> Choice(l.label, cfg.lang == l) { core.settings.update { it.copy(langs = it.langs + (me to l.name)) } } } }
+    SectionTitle("Bewegung auf diesem Gerät", Modifier.padding(top = 12.dp))
+    val auto = Quality.of(null, LocalHost.current.lowRam)
+    options {
+        Choice("Automatisch (${auto.label})", cfg.quality == null) { core.settings.update { it.copy(quality = null) } }
+        Quality.entries.forEach { q -> Choice(q.label, cfg.quality == q.name) { core.settings.update { it.copy(quality = q.name) } } }
+    }
+    Text("„Leistung“ hält das große Bild oben still und ist für Geräte mit wenig Speicher gedacht. „Kino“ hebt Karten stärker hervor und bereitet mehr Reihen vor.", style = Txt.Body)
 }
 
 @Composable
@@ -203,7 +228,7 @@ private fun PicturePage(core: CineCore) {
     }
     Text("Der Nachtmodus gleicht laute und leise Stellen an, „Dialoge“ hebt zusätzlich Stimmen hervor. Web-Player erlauben das nicht immer; der Player sagt es dann.", style = Txt.Body)
     if (ui.tv) Pill("Bildrand anpassen", { frame = true })
-    if (frame) androidx.compose.ui.window.Dialog({ frame = false }, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { OverscanScreen(core) { frame = false } }
+    if (frame) androidx.compose.ui.window.Dialog({ frame = false }, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { RingHost { OverscanScreen(core) { frame = false } } }
 }
 
 fun statusText(s: SyncStatus, last: Long): String = when (s) {
@@ -402,5 +427,8 @@ private fun DevicePage(core: CineCore) {
             listOf("auto" to "Automatisch", "tv" to "Fernbedienung", "touch" to "Touch").forEach { (k, l) -> Choice(l, cfg.uiMode == k) { core.settings.update { it.copy(uiMode = k) }; switch(k) } }
         }
     }
-    Text("CineLite ${host.versionName}. Katalogdaten und Bilder: TMDB. Diese App nutzt die TMDB-API, wird aber nicht von TMDB unterstützt oder geprüft.", style = Txt.Meta, color = Obsidian.Dim, modifier = Modifier.padding(top = 12.dp))
+    // Five presses show how the interface performs; of use to whoever looks for a stutter, not to a viewer.
+    var presses by remember { mutableIntStateOf(0) }
+    SettingRow("Version", "CineLite ${host.versionName}" + if (cfg.telemetry) "  ·  Messwerte werden angezeigt" else "") { if (++presses % 5 == 0) core.settings.update { it.copy(telemetry = !it.telemetry) } }
+    Text("Katalogdaten und Bilder: TMDB. Diese App nutzt die TMDB-API, wird aber nicht von TMDB unterstützt oder geprüft.", style = Txt.Meta, color = Obsidian.Dim, modifier = Modifier.padding(top = 12.dp))
 }

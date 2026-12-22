@@ -32,7 +32,8 @@ object PlayerJs {
     fun bridge(sendExpr: String): String = """
         (function(){
           if (window.__cineBridge) return; window.__cineBridge = 1;
-          function send(o){ try { var s = JSON.stringify(o); $sendExpr; } catch(e){} }
+          // Its age tells a page that is being replaced from the one that takes its place.
+          function send(o){ try { o.age = performance.now(); var s = JSON.stringify(o); $sendExpr; } catch(e){} }
           var fx = null, mode = 0, refused = false;
           function video(){ return document.querySelector('video'); }
           function audio(){
@@ -172,7 +173,9 @@ data class PlayerUpdate(
     val currentTime: Double,
     val duration: Double,
     val season: Int?,
-    val episode: Int?
+    val episode: Int?,
+    /** How long the web page that reports has been there, in ms; native players leave it out. */
+    val age: Double? = null
 ) {
     val paused: Boolean?
         get() = when (event) {
@@ -192,7 +195,7 @@ object PlayerEvents {
         when (root["type"]?.prim()) {
             "media" -> parseMediaData(data, tmdbId)
             else -> parsePlayerEvent(data)
-        }
+        }?.copy(age = root["age"].num())
     }.getOrNull()
 
     private fun parsePlayerEvent(d: JsonObject): PlayerUpdate? {

@@ -5,9 +5,11 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
@@ -45,10 +47,12 @@ class MainActivity : ComponentActivity() {
         setupLink.value = intent.dataString?.let(LinkClient::parseDeepLink)
         if (savedInstanceState == null) openLink(intent)
         if (tv) {
+            window.setBackgroundDrawable(null)   // the page paints every pixel itself
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             setContent { TvApp(core, host, nav, setupLink.value, ::finish) }
         } else {
-            enableEdgeToEdge()
+            // The app is dark even if the phone is not: light clock and battery in both cases.
+            SystemBarStyle.dark(Color.TRANSPARENT).let { enableEdgeToEdge(it, it) }
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             setContent { CineLiteApp(core, host, setupLink.value, nav) }
         }

@@ -36,7 +36,7 @@ object Embed {
     /** Minimal player page for a plain stream, for desktop web views that would download the file instead. */
     fun streamPage(url: String, start: Long): String {
         val safe = url.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
-        val html = "<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%}</style>" +
+        val html = "<!doctype html><meta name=\"referrer\" content=\"no-referrer\"><style>html,body{margin:0;height:100%;background:#000}video{display:block;width:100%;height:100%}</style>" +
             "<video src=\"$safe#t=$start\" controls autoplay></video>"
         return "data:text/html;base64," + html.encodeUtf8().base64()
     }

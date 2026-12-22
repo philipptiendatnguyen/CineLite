@@ -34,6 +34,29 @@ object SkipTimes {
             .map { SkipSegment(it.interval.startTime, it.interval.endTime, it.skipType == "op", exact = true) }
 }
 
+/** Seconds one step jumps while LEFT or RIGHT is held: the longer, the further. */
+fun seekStep(heldMs: Long): Int = if (heldMs < 1_500) 10 else if (heldMs < 4_000) 30 else 60
+
+/**
+ * Notices a film that stands still although nobody paused it. Players report every second or only now and then,
+ * so the silence is measured against the rhythm this one had so far. Not judged before it has started to move.
+ */
+class StallWatch {
+    private var at = -1.0
+    private var movedAt = 0L
+    private var rhythm = 0L
+
+    fun report(position: Double, running: Boolean, now: Long) {
+        if (!running) { at = -1.0; return }
+        if (position == at) return
+        if (at >= 0) (now - movedAt).let { rhythm = if (rhythm == 0L) it else (rhythm * 3 + it) / 4 }
+        at = position
+        movedAt = now
+    }
+
+    fun stalled(now: Long): Boolean = at >= 0 && rhythm > 0 && now - movedAt > maxOf(8_000L, rhythm * 3)
+}
+
 /** What the player should offer at the current position. */
 @Immutable
 data class Offer(val skipTo: Long? = null, val upNext: Boolean = false)

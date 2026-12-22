@@ -41,16 +41,16 @@ object SetupPage {
 <title>CineLite einrichten</title>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#0b0a09;color:#f5f1e8;font:16px/1.5 system-ui,sans-serif}
+body{margin:0;background:#08090c;color:#f5f1e8;font:16px/1.5 system-ui,sans-serif}
 main{max-width:560px;margin:0 auto;padding:32px 20px 64px}
 h1{font-size:28px;line-height:1.15;letter-spacing:-.02em;margin:0 0 8px}
 p{color:#9e9890;margin:0 0 24px}
 label{display:block;margin:16px 0 6px;font-weight:500}
-input{width:100%;font:inherit;color:inherit;background:#151311;border:1px solid #ffffff1f;border-radius:8px;padding:13px 14px}
+input{width:100%;font:inherit;color:inherit;background:#12141a;border:1px solid #ffffff1f;border-radius:8px;padding:13px 14px}
 input:focus{outline:2px solid #f5f1e8;outline-offset:1px}
 small{display:block;color:#8a847b;margin-top:6px}
 details{border-top:1px solid #ffffff1a;padding:16px 0}summary{font-weight:600;cursor:pointer}
-button{width:100%;margin-top:24px;font:inherit;font-weight:600;color:#0b0a09;background:#f5f1e8;border:0;border-radius:99px;padding:15px}
+button{width:100%;margin-top:24px;font:inherit;font-weight:600;color:#08090c;background:#f5f1e8;border:0;border-radius:99px;padding:15px}
 button:disabled{opacity:.5}#m{margin-top:16px;min-height:24px}
 </style><main>
 <h1>CineLite einrichten</h1><p>Was du hier einträgst, geht direkt an dein Gerät im selben WLAN. Leere Felder ändern nichts.</p>
@@ -97,5 +97,5 @@ m.textContent='Übernommen. Du kannst diese Seite schließen.'}catch(e){m.textCo
 """.trim()
 
     fun closed(): String = "<!doctype html><html lang=\"de\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>CineLite</title>" +
-        "<body style=\"background:#0b0a09;color:#f5f1e8;font:16px system-ui;padding:32px\">Der PIN stimmt nicht oder die Seite ist abgelaufen. Scanne den aktuellen Code auf dem Gerät.</body></html>"
+        "<body style=\"background:#08090c;color:#f5f1e8;font:16px system-ui;padding:32px\">Der PIN stimmt nicht oder die Seite ist abgelaufen. Scanne den aktuellen Code auf dem Gerät.</body></html>"
 }

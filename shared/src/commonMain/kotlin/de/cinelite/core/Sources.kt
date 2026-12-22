@@ -124,7 +124,9 @@ class SourceRouter(
     private val scope: CoroutineScope,
     private val sources: () -> List<SourceConfig>,
     private val token: (String) -> String?,
-    private val options: (Long) -> EmbedOptions
+    private val options: (Long) -> EmbedOptions,
+    /** Ids to try before the others, best first. */
+    private val preferred: (PlayTarget) -> List<String> = { emptyList() }
 ) {
     private val _health = MutableStateFlow<Map<String, SourceHealth>>(emptyMap())
     val health: StateFlow<Map<String, SourceHealth>> = _health.asStateFlow()
@@ -144,9 +146,17 @@ class SourceRouter(
     private fun embedRoute(s: SourceConfig, t: PlayTarget, latency: Long? = (_health.value[s.id] as? SourceHealth.Up)?.latencyMs) =
         Route(s, Embed.url(s.url, t, options(t.startSeconds)), native = false, latencyMs = latency)
 
-    /** Priority order; whatever failed within the last minutes comes last. */
-    private fun candidates(t: PlayTarget, skip: Set<String>) =
-        enabled().filter { it.id !in skip }.sortedBy { _health.value[it.id] is SourceHealth.Down && fresh(it, t) }
+    /** Remembered sources, then the order of the list; whatever failed within the last minutes comes last. */
+    private fun candidates(t: PlayTarget, skip: Set<String>): List<SourceConfig> {
+        val first = preferred(t)
+        return enabled().filter { it.id !in skip }.sortedWith(
+            compareBy({ _health.value[it.id] is SourceHealth.Down && fresh(it, t) }, { s -> first.indexOf(s.id).let { if (it < 0) first.size else it } })
+        )
+    }
+
+    /** This source and no other; null if it does not have the title. */
+    suspend fun use(id: String, t: PlayTarget): Route? =
+        enabled().firstOrNull { it.id == id }?.let { if (it.kind == SourceKind.EMBED) embedRoute(it, t) else check(it, t) }
 
     /** The route that needs no request: the first web player, or a stream address [warm] has already found. */
     fun immediate(t: PlayTarget, skip: Set<String> = emptySet()): Route? {
