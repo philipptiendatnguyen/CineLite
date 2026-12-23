@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.Density
@@ -57,6 +58,9 @@ expect fun imageCacheDir(): String?
 internal expect fun Bitmap.toCompose(): ImageBitmap
 internal expect fun ImageBitmap.toCoil(): Bitmap
 
+/** Lets go of a decoded original that has been painted and is needed by nobody else. */
+internal expect fun Bitmap.free()
+
 /**
  * Paints onto the bitmap, one unit per pixel. Meant for worker threads: what is painted here costs no frame anything.
  * Never text: Compose sends all text of the process through one shared canvas, so painting any off the main thread
@@ -88,7 +92,7 @@ internal class Cut(private val w: Int, private val h: Int, private val corner: F
             drawRoundRect(Color.Black, cornerRadius = CornerRadius(corner * k))
             cover(src, blend = BlendMode.SrcIn)
             if (shade) drawRect(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Obsidian.Bg.copy(alpha = 0.94f)), blendMode = BlendMode.SrcAtop)
-        }.toCoil()
+        }.also { input.free() }.toCoil()
     }
 }
 
@@ -129,6 +133,8 @@ internal fun washOf(pixels: IntArray): Color {
     return lerp(Obsidian.Bg, lerp(Color(r / max, g / max, b / max), Obsidian.Tint, 0.6f), 0.14f)
 }
 
+private const val STRIP = 90
+
 /**
  * Picture, ambient tint and all scrims in one bitmap, painted once on a worker thread. Live, these are five
  * full-screen blends per frame, which is what held the projector's GPU at 60 ms. The picture fades out towards the
@@ -144,20 +150,26 @@ internal class Dissolve(private val w: Int, private val h: Int, private val comp
         return ImageBitmap(w, h, hasAlpha = !full).painted {
             val (x, y) = this.size.width to this.size.height
             if (full) paintCanvas()
-            // One layer, so that the picture and its tints fade out together, whatever lies behind them.
-            drawContext.canvas.saveLayer(Rect(Offset.Zero, this.size), Paint())
-            cover(src, above = 0.25f)
-            if (!compact) drawRect(
-                Brush.radialGradient(0.3f to Color.Transparent, 0.66f to wash.copy(alpha = 0.72f), 1f to wash.copy(alpha = 0.97f), center = Offset(x * 0.82f, y * 0.3f), radius = x * 0.76f)
-            )
-            // Behind the bar: the names of the pages have to be readable on a bright picture too.
-            drawRect(Brush.verticalGradient(0f to wash.copy(alpha = 0.86f), 0.6f to wash.copy(alpha = 0.62f), 1f to Color.Transparent, endY = y * 0.3f), size = Size(x, y * 0.3f))
-            drawRect(
-                Brush.verticalGradient(0f to Color.Black, 0.55f to Color.Black.copy(alpha = 0.14f), 0.85f to Color.Transparent, startY = y * 0.34f, endY = y),
-                blendMode = BlendMode.DstIn
-            )
-            drawContext.canvas.restore()
-        }.toCoil()
+            // One layer, so that the picture and its tints fade out together, whatever lies behind them. Strip by strip:
+            // a layer for all of it would need as much memory as the picture itself.
+            for (top in 0 until h step STRIP) {
+                val strip = Rect(0f, top.toFloat(), x, minOf(top + STRIP, h).toFloat())
+                clipRect(strip.left, strip.top, strip.right, strip.bottom) {
+                    drawContext.canvas.saveLayer(strip, Paint())
+                    cover(src, above = 0.25f)
+                    if (!compact) drawRect(
+                        Brush.radialGradient(0.3f to Color.Transparent, 0.66f to wash.copy(alpha = 0.72f), 1f to wash.copy(alpha = 0.97f), center = Offset(x * 0.82f, y * 0.3f), radius = x * 0.76f)
+                    )
+                    // Behind the bar: the names of the pages have to be readable on a bright picture too.
+                    drawRect(Brush.verticalGradient(0f to wash.copy(alpha = 0.86f), 0.6f to wash.copy(alpha = 0.62f), 1f to Color.Transparent, endY = y * 0.3f), size = Size(x, y * 0.3f))
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Black, 0.55f to Color.Black.copy(alpha = 0.14f), 0.85f to Color.Transparent, startY = y * 0.34f, endY = y),
+                        blendMode = BlendMode.DstIn
+                    )
+                    drawContext.canvas.restore()
+                }
+            }
+        }.also { input.free() }.toCoil()
     }
 }
 
@@ -180,7 +192,7 @@ private object Legible : Transformation() {
         val sample = ImageBitmap(64, 24).logo(null)
         // Handed on through [toCoil] even when unchanged: it puts the pixels into graphics memory here, not in the first frame that shows them.
         if (!tooDark(IntArray(64 * 24).also { sample.readPixels(it) })) return src.toCoil()
-        return ImageBitmap(src.width, src.height).logo(ColorFilter.tint(Color(0xFFF5F1E8))).toCoil()
+        return ImageBitmap(src.width, src.height).logo(ColorFilter.tint(Color(0xFFF5F1E8))).also { input.free() }.toCoil()
     }
 }
 

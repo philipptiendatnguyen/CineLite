@@ -21,3 +21,6 @@ internal actual fun ImageBitmap.toCoil(): coil3.Bitmap {
     val soft = asAndroidBitmap()
     return (if (Build.VERSION.SDK_INT >= 26) soft.copy(Bitmap.Config.HARDWARE, false)?.also { soft.recycle() } else null) ?: soft
 }
+
+/** Left alone, the pixels stay until the next garbage collection: about 10 MB more at the peak on the projector. */
+internal actual fun coil3.Bitmap.free() = recycle()

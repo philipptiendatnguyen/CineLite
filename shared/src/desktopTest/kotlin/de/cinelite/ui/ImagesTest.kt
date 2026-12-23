@@ -10,6 +10,7 @@ import de.cinelite.core.testCore
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -43,6 +44,18 @@ class ImagesTest {
         assertEquals(0f, Color(px[0]).alpha, "the corner is open")
         assertEquals(Color.Red, Color(px[112 * 150]), "what sticks out is gone, the middle fills the card")
         assertEquals(Color.Red, Color(px[112 * 150 + 75]))
+    }
+
+    @Test
+    fun theStripsOfABackdropShowNoSeam() = runBlocking {
+        val flat = ImageBitmap(64, 36).painted { drawRect(Color.Red) }
+        for (full in listOf(true, false)) {
+            val out = Dissolve(320, 400, compact = false, full = full).transform(flat.toCoil(), CoilSize.ORIGINAL).toCompose()
+            val px = IntArray(320 * 400).also { out.readPixels(it) }
+            fun red(x: Int, y: Int) = Color(px[y * 320 + x]).run { red * alpha }
+            assertTrue(red(300, 130) > 0.8f, "the picture is there: ${red(300, 130)}")
+            for (x in listOf(0, 160, 319)) for (y in 1 until 400) assertTrue(abs(red(x, y) - red(x, y - 1)) < 0.03f, "full=$full x=$x y=$y: ${red(x, y - 1)} next to ${red(x, y)}")
+        }
     }
 
     @Test
