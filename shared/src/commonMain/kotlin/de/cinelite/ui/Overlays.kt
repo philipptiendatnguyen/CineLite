@@ -66,6 +66,7 @@ fun Overlays(core: CineCore, nav: Navigator, content: @Composable () -> Unit) {
         Box(Modifier.fillMaxSize()) {
             content()
             over.note?.let { n -> key(n) { UndoNote(n, Modifier.align(Alignment.BottomCenter)) { held -> if (over.note === n) over.note = null; if (held) settle() } } }
+            UpdatePrompt(core, nav, over, Modifier.align(Alignment.BottomCenter))
         }
         over.person?.let { PersonSheet(core, it, nav) { over.person = null; settle() } }
         over.title?.let { PeekSheet(core, it, nav) { over.title = null; settle() } }

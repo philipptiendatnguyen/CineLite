@@ -73,6 +73,13 @@ data class DeviceConfig(
     /** Id of the playback source someone picked in the player, and per [Media.key] the one that played last; both are tried first. */
     val source: String? = null,
     val sourceOf: Map<String, String> = emptyMap(),
+    /** Look for new versions and fetch them by itself; when GitHub answered last, and the newer version it named. */
+    val autoUpdate: Boolean = true,
+    val updateCheckedAt: Long = 0,
+    val update: Update? = null,
+    /** Versions someone was asked about, and one they do not want. */
+    val updateAnswered: String = "",
+    val updateSkipped: String = "",
     /** Frame times and memory on screen (hidden switch). */
     val telemetry: Boolean = false
 ) {

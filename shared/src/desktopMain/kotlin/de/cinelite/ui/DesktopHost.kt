@@ -9,7 +9,9 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.IntByReference
 import de.cinelite.core.DesktopOs
+import de.cinelite.core.Updater
 import de.cinelite.core.desktopOs
+import de.cinelite.core.startUpdateHelper
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.event.WindowAdapter
@@ -50,6 +52,11 @@ class DesktopHost(private val window: WindowState, override val versionName: Str
     override fun isFullscreen(): Boolean = borderless != null || window.placement == WindowPlacement.Fullscreen
     override fun setPlayerMode(on: Boolean) = Unit
     override fun openExternal(url: String) = openInBrowser(url)
+    /** Closes the app the way its window does; set by the launcher. */
+    var quit: () -> Unit = {}
+    override fun updateHint() = "CineLite startet dabei neu."
+    override fun installUpdate(file: String): Boolean = runCatching { startUpdateHelper(file) }.onSuccess { quit() }.onFailure { openExternal(Updater.RELEASES) }.isSuccess
+
     override fun usedMemoryMb(): Int = Runtime.getRuntime().run { ((totalMemory() - freeMemory()) shr 20).toInt() }
     override fun clock(): String = java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
 

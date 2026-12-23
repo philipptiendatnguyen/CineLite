@@ -13,6 +13,7 @@ import de.cinelite.core.AndroidSecureStore
 import de.cinelite.core.CineCore
 import de.cinelite.core.Media
 import de.cinelite.core.Quality
+import de.cinelite.core.UpdateTarget
 import de.cinelite.core.WatchProgress
 import de.cinelite.ui.LOW_RAM_KEEP
 import de.cinelite.ui.buildImageLoader
@@ -27,7 +28,7 @@ class App : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         val secure = AndroidSecureStore(this)
-        core = CineCore(filesDir.absolutePath, secure)
+        core = CineCore(filesDir.absolutePath, secure, UpdateTarget(BuildConfig.VERSION_NAME, "CineLite-android-universal.apk", File(cacheDir, "update").path))
         // Key store, the saved home page and the one-time import stay off the main thread.
         core.scope.launch(Dispatchers.IO) {
             secure.warmUp()

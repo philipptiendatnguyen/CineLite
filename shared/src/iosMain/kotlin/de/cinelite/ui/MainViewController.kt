@@ -7,6 +7,7 @@ import androidx.compose.ui.window.ComposeUIViewController
 import de.cinelite.core.CineCore
 import de.cinelite.core.KeychainStore
 import de.cinelite.core.LinkClient
+import de.cinelite.core.UpdateTarget
 import de.cinelite.core.iosDataDir
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -41,7 +42,8 @@ import platform.UserNotifications.UNNotificationRequest
 import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.NSObject
 
-private val core: CineCore by lazy { CineCore(iosDataDir(), KeychainStore()) }
+private val version = (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String) ?: "1.0.0"
+private val core: CineCore by lazy { CineCore(iosDataDir(), KeychainStore(), UpdateTarget(version, "CineLite-ios-unsigned.ipa", null)) }
 private val setupLink = mutableStateOf<Pair<String, String>?>(null)
 
 private class PickerDelegate(private val onFiles: (List<NSURL>) -> Unit) : NSObject(), UIDocumentPickerDelegateProtocol {
@@ -50,8 +52,8 @@ private class PickerDelegate(private val onFiles: (List<NSURL>) -> Unit) : NSObj
 
 private class IosHost : PlatformHost {
     override val kind = HostKind.IOS
-    override val versionName: String =
-        (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String) ?: "1.0.0"
+    override val versionName: String = version
+    override fun updateHint() = "Installiert wird sie wie beim ersten Mal, zum Beispiel mit AltStore, SideStore oder Sideloadly."
 
     var controller: UIViewController? = null
     /** The picker only holds its delegate weakly. */

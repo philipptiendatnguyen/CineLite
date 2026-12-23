@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 
 /** Manual DI root shared by every platform: zero reflection, one instance per process. */
-class CineCore(private val dataDir: String, val secrets: SecureStore) {
+class CineCore(private val dataDir: String, val secrets: SecureStore, update: UpdateTarget? = null) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /** For page models: their state is only written on the main thread. Network calls leave it by themselves. */
     val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -47,6 +47,7 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
     val party = PartyClient(http, scope, { settings.value.serverUrl }, { secrets.get(Secrets.SYNC_TOKEN).orEmpty() }, settings.value.deviceId)
     val trackers = TrackerSync(this, scope)
     val episodes = EpisodeTracker(this)
+    val updates = Updater(update, http, settings, scope)
     val forYou = ForYou(dataDir, library, repo, scope) { settings.value.lang }
     private val hubStores = Lang.entries.associateWith { l -> HubId.entries.associateWith { id -> lazy { HubStore(dataDir, repo, scope, id, l) } } }
 
@@ -102,6 +103,7 @@ class CineCore(private val dataDir: String, val secrets: SecureStore) {
             sync.onAppResume()
             trackers.onAppResume()
             if (settings.value.episodeAlerts) episodes.check()
+            updates.auto()
         }
     }
 

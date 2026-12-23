@@ -9,6 +9,7 @@ import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.text.format.DateFormat
 import android.view.FrameMetrics
@@ -16,11 +17,13 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import de.cinelite.ui.HostKind
 import de.cinelite.ui.PlatformHost
+import java.io.File
 import java.util.Date
 
 /** Window, files and system services for the Android app. Create it in `onCreate`, before the content is set. */
@@ -45,6 +48,34 @@ class AndroidHost(private val activity: ComponentActivity) : PlatformHost {
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { onHeard?.invoke(it) }
         onHeard = null
     }
+
+    /** Waits while the user allows CineLite to install apps. */
+    private var update: File? = null
+    private val allow = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (mayInstall()) update?.let(::openInstaller)
+        update = null
+    }
+
+    /** Before Android 8 there is one switch for all apps, and the installer asks for it itself. */
+    private fun mayInstall() = Build.VERSION.SDK_INT < 26 || activity.packageManager.canRequestPackageInstalls()
+
+    override fun updateHint(): String? = if (mayInstall()) null else "Android öffnet dafür zuerst eine Einstellung: Erlaube dort CineLite, Apps zu installieren, und geh zurück."
+
+    override fun installUpdate(file: String): Boolean {
+        val apk = File(file)
+        if (!mayInstall()) {
+            update = apk
+            if (runCatching { allow.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))) }.isSuccess) return false
+            // A TV without that page: the installer says what is missing.
+            update = null
+        }
+        return openInstaller(apk)
+    }
+
+    private fun openInstaller(apk: File): Boolean = runCatching {
+        val uri = FileProvider.getUriForFile(activity, activity.packageName + ".files", apk)
+        activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }.isSuccess
 
     private fun fileName(u: Uri): String = activity.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: u.lastPathSegment.orEmpty()

@@ -78,7 +78,7 @@ fun SettingsScreen(core: CineCore, nav: Navigator) {
                     SettingsId.ACCOUNTS -> listOfNotNull(if (core.trackers.trakt.linked) "Trakt verbunden" else null, if (core.trackers.aniList.linked) "AniList verbunden" else null).joinToString(", ").ifEmpty { "Nicht verbunden" }
                     SettingsId.TMDB -> if (cfg.hasKey) "Gespeichert" else "Fehlt"
                     SettingsId.SETUP -> "Gerätecode, Handy, Konfigurationsdatei"
-                    SettingsId.DEVICE -> "CineLite ${host.versionName}"
+                    SettingsId.DEVICE -> listOfNotNull("CineLite ${host.versionName}", cfg.update?.let { "Version ${it.version} verfügbar" }).joinToString(", ")
                 }
                 SettingRow(p.title, value, if (p.ordinal == last) Modifier.firstFocus() else Modifier) { last = p.ordinal; nav.push(Screen.SettingsPage(p)) }
             }
@@ -421,6 +421,7 @@ private fun DevicePage(core: CineCore) {
     val host = LocalHost.current
     val cfg by core.settings.config.collectAsState()
     SettingRow("Auf neue Folgen hinweisen", "Für Serien, die du schaust oder gemerkt hast", Modifier.firstFocus(), cfg.episodeAlerts) { core.settings.update { it.copy(episodeAlerts = !it.episodeAlerts) }; if (cfg.episodeAlerts.not()) host.askNotifications() }
+    if (core.updates.supported) UpdateRows(core)
     host.uiModeSwitch?.let { switch ->
         SectionTitle("Bedienung", Modifier.padding(top = 12.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

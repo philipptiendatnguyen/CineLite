@@ -13,6 +13,7 @@ import de.cinelite.core.CineCore
 import de.cinelite.core.DesktopSecureStore
 import de.cinelite.core.LinkClient
 import de.cinelite.core.desktopDataDir
+import de.cinelite.core.desktopUpdateTarget
 import de.cinelite.ui.ChromiumRuntime
 import de.cinelite.ui.CineLiteApp
 import de.cinelite.ui.DesktopHost
@@ -23,20 +24,23 @@ import java.awt.event.WindowEvent
 
 fun main(args: Array<String>) {
     val dataDir = desktopDataDir()
-    val core = CineCore(dataDir, DesktopSecureStore(dataDir))
+    val version = System.getProperty("cinelite.version") ?: "1.0.0"
+    val core = CineCore(dataDir, DesktopSecureStore(dataDir), desktopUpdateTarget(dataDir, version))
     Runtime.getRuntime().addShutdownHook(Thread { core.library.flush() })
     // cinelite://setup?...: an argument on Windows and Linux, an event on macOS.
     val link = mutableStateOf(args.firstOrNull()?.let(LinkClient::parseDeepLink))
     runCatching { Desktop.getDesktop().setOpenURIHandler { e -> LinkClient.parseDeepLink(e.uri.toString())?.let { link.value = it } } }
     application {
         val state = rememberWindowState(size = DpSize(1280.dp, 800.dp))
-        val host = remember { DesktopHost(state, System.getProperty("cinelite.version") ?: "1.0.0") }
+        val host = remember { DesktopHost(state, version) }
+        fun quit() {
+            core.onAppPause()
+            ChromiumRuntime.shutdown()
+            exitApplication()
+        }
+        host.quit = ::quit
         Window(
-            onCloseRequest = {
-                core.onAppPause()
-                ChromiumRuntime.shutdown()
-                exitApplication()
-            },
+            onCloseRequest = ::quit,
             state = state,
             title = "CineLite",
             icon = painterResource("cinelite.png")

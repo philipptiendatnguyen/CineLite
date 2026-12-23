@@ -18,6 +18,10 @@ interface PlatformHost {
     /** Android only: switch between TV (D-Pad) and touch UI. */
     val uiModeSwitch: ((String) -> Unit)? get() = null
     val versionName: String
+    /** Hands a checked installer to the system; false if the user has to allow that first and is on the way there. */
+    fun installUpdate(file: String): Boolean = false
+    /** What to expect when installing; null = nothing special. */
+    fun updateHint(): String? = null
     /** Opens a file chooser and returns name to text; null where the platform has no chooser. */
     val pickFiles: ((onResult: (Map<String, String>) -> Unit) -> Unit)? get() = null
     /** Offers a text file for saving or sharing. */

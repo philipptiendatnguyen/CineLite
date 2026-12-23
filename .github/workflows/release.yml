@@ -27,13 +27,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - name: Version
         run: echo "VERSION=$(./.github/version.sh)" >> "$GITHUB_ENV"
-      - name: Release signing key (optional)
+      - name: Release signing key (required for a tag)
         env:
           KEYSTORE_BASE64: ${{ secrets.CINELITE_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "CINELITE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::CINELITE_KEYSTORE_BASE64 is not set. An APK with a throwaway key cannot update installed copies."; exit 1
           fi
       - name: Build universal APK
         env:

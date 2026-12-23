@@ -26,6 +26,17 @@ Every `v*` tag builds installable files and publishes them on the [Releases](../
 - **Windows playback** uses the Edge WebView2 runtime, which Windows 10 and 11 already include.
 - **macOS playback:** on first use, CineLite downloads an embedded Chromium runtime (about 100 MB) into the app data folder. Until it is ready, the player can open the stream in your default browser. This runtime may lack H.264.
 
+### Updates
+
+CineLite looks for a newer release on GitHub at most every twelve hours, loads the file for the device in the background, compares its SHA-256 with the one GitHub publishes and then asks once. Switch it off or check by hand under **Einstellungen → Dieses Gerät**. Versions up to 1.2.0 cannot do this yet; install the next one by hand.
+
+| Platform | What happens |
+|---|---|
+| Android phone / tablet / TV | The system installer opens. The first time, Android asks you to allow CineLite to install apps. |
+| Windows | CineLite closes, installs the MSI without questions and starts again. |
+| macOS | CineLite closes, replaces the app and starts again. If it may not write there, it opens the DMG instead. |
+| iOS / iPadOS | CineLite only shows a link to the release. |
+
 ## First start
 
 You need a TMDB API key (v3) or a Read Access Token (v4) from themoviedb.org → Settings → API, and at least one source. On a TV you do not have to type any of it:
@@ -137,16 +148,16 @@ Direct streams play in Media3 on Android. All web views use the same `PLAYER_EVE
 | Tests | `./gradlew :shared:desktopTest` |
 | iOS (on macOS) | `brew install xcodegen && cd iosApp && xcodegen generate && open CineLite.xcodeproj` |
 
-### Release signing for Android (optional)
+### Release signing for Android
 
-Set these repository secrets:
+Releases need these repository secrets:
 
 - `CINELITE_KEYSTORE_BASE64`
 - `CINELITE_KEYSTORE_PASSWORD`
 - `CINELITE_KEY_ALIAS`
 - `CINELITE_KEY_PASSWORD`
 
-Without them, CI signs the APK with a debug key.
+Without them, builds of `main` are signed with a throwaway debug key and a `v*` tag fails: an APK with another key cannot update installed copies. Raise `cinelite.versionCode` in `gradle.properties` with every release.
 
 ### Signed iOS export (optional)
 
