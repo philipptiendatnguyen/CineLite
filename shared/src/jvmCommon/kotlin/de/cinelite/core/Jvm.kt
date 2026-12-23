@@ -79,8 +79,17 @@ internal class LanSetupHost(ip: String, private val onSubmit: suspend (SetupForm
             while (at < length) { val n = input.read(body, at, length - at); if (n < 0) break; at += n }
             val error = runCatching { SyncJson.decodeFromString(SetupForm.serializer(), body.decodeToString()) }
                 .fold({ f -> runCatching { runBlocking { onSubmit(f) } }.getOrElse { maskSecrets(it.message ?: "Das hat nicht geklappt.") } }, { "Die Eingaben waren nicht lesbar." })
+            // The door closes before the answer goes out: whoever has it must not get in a second time.
+            if (error == null) socket.close()
             reply(c, 200, "application/json", json(error))
             if (error == null) stop()
+        }
+        // Hanging up with unread data cuts the line, and the answer may be lost on the way.
+        runCatching {
+            c.shutdownOutput()
+            c.soTimeout = 1_000
+            val rest = ByteArray(8_192)
+            while (c.getInputStream().read(rest) >= 0) Unit
         }
         Unit
     }

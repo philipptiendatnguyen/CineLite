@@ -338,6 +338,7 @@ class SetupHostTest {
             val form = """{"bundle":{"embedUrl":"https://player.example.org"}}"""
             val wrong = if (host.pin == "0000") "0001" else "0000"
             assertTrue(call("$root/save?pin=$wrong", "POST", form).first in 400..499)
+            assertEquals(413, call("$root/save?pin=${host.pin}", "POST", "x".repeat(17 * 1024 * 1024)).first, "the phone must learn that the files are too big")
             assertNull(got)
             assertEquals(200, call("$root/save?pin=${host.pin}", "POST", form).first)
             assertEquals("https://player.example.org", got?.bundle?.embedUrl)
