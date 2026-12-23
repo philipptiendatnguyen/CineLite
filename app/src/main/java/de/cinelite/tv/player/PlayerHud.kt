@@ -120,13 +120,15 @@ class HudState(val title: String) {
     var skipPill by mutableStateOf(false)
     var duration by mutableLongStateOf(0L)
         private set
-    var interaction by mutableIntStateOf(0)
+    /** Time of the last key; some seconds later the panel hides itself. */
+    var touchedAt = 0L
         private set
     var toast by mutableStateOf<String?>(null)
     var toastSeq by mutableIntStateOf(0)
         private set
     private var anchorPos by mutableLongStateOf(0L)
     private var anchorAt by mutableLongStateOf(SystemClock.elapsedRealtime())
+    private var markedAt = 0L
     /** Seconds collected while a seek key is held; the film has not moved yet. */
     var pending by mutableIntStateOf(0)
     /** The focus is on the progress bar, where LEFT and RIGHT belong to the film. */
@@ -147,12 +149,13 @@ class HudState(val title: String) {
         anchorPos = pos
         anchorAt = SystemClock.elapsedRealtime()
         if (dur > 0) duration = dur
-        if (isPaused != null) paused = isPaused
+        // A page needs a moment to obey; what it still reports until then must not flip the button back.
+        if (isPaused != null && anchorAt - markedAt > OBEY_MS) paused = isPaused
     }
 
     fun markPaused(p: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        anchorPos = position(now); anchorAt = now; paused = p
+        anchorPos = position(now); anchorAt = now; markedAt = now; paused = p
     }
 
     fun nudge(delta: Int) {
@@ -161,14 +164,17 @@ class HudState(val title: String) {
     }
 
     fun reset() {
+        markedAt = 0L
         sync(0L, 0L, false)
         duration = 0L
         ended = false; upNext = false; skipTo = null; skipPill = false; audioRefused = false; error = null
         stalled = false; pending = 0; audio = emptyList(); subs = emptyList(); cue = ""
     }
 
-    fun bump() { interaction++ }
+    fun bump() { touchedAt = SystemClock.elapsedRealtime() }
     fun showToast(text: String) { toast = text; toastSeq++ }
+
+    private companion object { const val OBEY_MS = 1_500L }
 }
 
 /** One sound or subtitle track. */
@@ -186,7 +192,13 @@ fun PlayerHud(core: CineCore, s: HudState, act: HudActions) {
     val ui = LocalUi.current
     val cfg by core.settings.config.collectAsState()
     val room by core.party.state.collectAsState()
-    LaunchedEffect(s.visible, s.interaction, s.paused) { if (s.visible && !s.paused) { delay(6_000); s.visible = false } }
+    LaunchedEffect(s.visible, s.paused) {
+        if (!s.visible || s.paused) return@LaunchedEffect
+        s.bump()
+        // Asks for the last key itself: a panel that goes while OK is still down would swallow it.
+        while (true) { val left = s.touchedAt + 6_000 - SystemClock.elapsedRealtime(); if (left <= 0) break; delay(left) }
+        s.visible = false
+    }
     LaunchedEffect(s.toastSeq) { if (s.toast != null) { delay(1_500); s.toast = null } }
     Box(Modifier.fillMaxSize()) {
         DimOverlay(cfg.dim, cfg.warm)

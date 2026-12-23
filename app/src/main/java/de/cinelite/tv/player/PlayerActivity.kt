@@ -426,7 +426,7 @@ class PlayerActivity : ComponentActivity() {
         }
         if (code in mediaKeys) {
             if (first) when (code) {
-                KeyEvent.KEYCODE_MEDIA_PLAY -> { hud.markPaused(false); command("play", 0, "Play") }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> command("play", 0, "Play")
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> { hud.markPaused(true); command("pause", 0, null); showHud() }
                 KeyEvent.KEYCODE_MEDIA_NEXT -> playNext()
                 else -> { command("toggle", 0, null); showHud() }
@@ -483,13 +483,13 @@ class PlayerActivity : ComponentActivity() {
         val w = web ?: return
         if (cmd == "pause" || cmd == "toggle") userPausedAt = SystemClock.uptimeMillis()
         when (cmd) {
-            // Starting needs a real user action, which a script cannot provide: forward a genuine tap.
             "toggle", "play" -> w.evaluateJavascript(PlayerJs.STATE) { state ->
                 if (web !== w) return@evaluateJavascript
-                val playing = state?.contains("playing") == true || (state?.contains("none") == true && lastBridgePaused == false)
+                val playing = state?.contains("playing") == true || (state?.contains("none") == true && lastEventAt > 0 && !hud.paused)
                 when {
                     playing && cmd == "toggle" -> { hud.markPaused(true); send(w, "pause", 0) }
-                    !playing && lastEventAt > 0 && state?.contains("none") == true -> { hud.markPaused(false); send(w, "play", 0) }
+                    // A script first: a tap may hit an advert that lies over the player, and nothing would happen.
+                    !playing && lastEventAt > 0 -> { hud.markPaused(false); send(w, "play", 0); main.postDelayed({ insist(w) }, INSIST_MS) }
                     !playing -> activatePlayback()
                 }
                 if (!hud.visible) hud.showToast(if (playing && cmd == "toggle") "Pause" else "Play")
@@ -530,6 +530,14 @@ class PlayerActivity : ComponentActivity() {
     /** In HTML5 fullscreen the web view is hidden, so input goes to the fullscreen view. */
     private fun touchTarget(): View? = customView ?: web
 
+    /** Some pages start for a real touch only. */
+    private fun insist(w: WebView) {
+        if (web === w) w.evaluateJavascript(PlayerJs.PROBE) { raw ->
+            val p = parseProbe(raw)
+            if (web === w && !hud.paused && p?.optBoolean("found") == true && (p.optBoolean("paused") || p.optInt("readyState") == 0)) activatePlayback()
+        }
+    }
+
     private fun activatePlayback() {
         val target = touchTarget() ?: return
         target.requestFocus()
@@ -553,7 +561,6 @@ class PlayerActivity : ComponentActivity() {
 
     private var pageLoadedAt = 0L
     private var lastEventAt = 0L
-    private var lastBridgePaused: Boolean? = null
     private var userPausedAt = 0L
     private var hintShown = false
     /** Shown in the error card, so a failure is never just a black picture. */
@@ -570,7 +577,7 @@ class PlayerActivity : ComponentActivity() {
     private fun resetTracking() {
         watch = StallWatch()
         pageLoadedAt = 0L; lastEventAt = 0L
-        lastBridgePaused = null; lastConsoleError = null
+        lastConsoleError = null
         hintShown = false
     }
 
@@ -594,7 +601,7 @@ class PlayerActivity : ComponentActivity() {
                 found && p.optInt("error") > 0 -> fail("Videofehler ${p.optInt("error")} (${mediaErrorName(p.optInt("error"))}) ${p.optString("errorMsg")}")
                 found && !p.optBoolean("paused") && p.optDouble("currentTime", 0.0) > 0.0 -> Unit
                 userPausedAt > loadedAt || (found && p.optBoolean("ended")) -> Unit
-                !found && events && lastBridgePaused == false -> Unit
+                !found && events && !hud.paused -> Unit
                 !activated -> { activatePlayback(); main.postDelayed({ probe(loadedAt, activated = true) }, REPROBE_MS) }
                 found -> fail("Video startet nicht (readyState=${p.optInt("readyState")}, networkState=${p.optInt("networkState")}, ${p.optInt("width")}px)")
                 // A foreign frame that stays silent: say so, but do not cover a film that may be running.
@@ -657,7 +664,6 @@ class PlayerActivity : ComponentActivity() {
             core.settings.value.nightAudio.let { if (it != 0) web?.evaluateJavascript(PlayerJs.control("audio", it), null) }
         }
         lastEventAt = now
-        lastBridgePaused = u.paused
         // Paused at second 0: the player waits for a key press. Say so once.
         if (u.paused == true && u.currentTime < 1.0 && !hintShown && !hud.visible) { hintShown = true; hud.showToast("OK drücken zum Abspielen") }
         hud.sync(session.position, session.duration, u.paused)
@@ -749,6 +755,7 @@ class PlayerActivity : ComponentActivity() {
         private const val SWITCH_MS = 8_000L
         private const val SKIP_PILL_MS = 12_000L
         private const val STALL_CHECK_MS = 2_000L
+        private const val INSIST_MS = 700L
         /** A held key steps this often. */
         private const val STEP_MS = 220L
         private const val LOST_KEY_MS = 900L

@@ -100,7 +100,7 @@ class PlayerEventsTest {
         val u = assertNotNull(PlayerEvents.parse(p, 1399))
         assertEquals(61.5, u.currentTime)
         assertEquals(4, u.episode)
-        assertEquals(false, u.paused)
+        assertNull(u.paused, "a jump in a paused film sends this, too")
     }
 
     @Test

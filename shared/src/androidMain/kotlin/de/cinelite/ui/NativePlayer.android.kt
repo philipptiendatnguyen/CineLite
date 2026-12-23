@@ -75,7 +75,7 @@ class FilmSurface(ctx: Context, player: ExoPlayer) : SurfaceView(ctx), Player.Li
 /** Same JSON as the web bridge, so progress, skip offers and the watch party do not care who plays. */
 fun ExoPlayer.bridgePayload(): String {
     val dur = duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it / 1000.0 } ?: -1.0
-    val event = when { playbackState == Player.STATE_ENDED -> "ended"; playWhenReady -> "timeupdate"; else -> "pause" }
+    val event = when { playbackState == Player.STATE_ENDED -> "ended"; playWhenReady -> "playing"; else -> "pause" }
     return """{"type":"player","data":{"event":"$event","currentTime":${currentPosition / 1000.0},"duration":$dur}}"""
 }
 

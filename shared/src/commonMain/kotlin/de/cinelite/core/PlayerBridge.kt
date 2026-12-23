@@ -100,9 +100,9 @@ object PlayerJs {
               var v = video();
               if (!v || !(v.duration > 0)) return;
               if (mode) audio();
-              var ev = v.ended ? 'ended' : (v.paused ? 'pause' : 'timeupdate');
+              var ev = v.ended ? 'ended' : (v.paused ? 'pause' : 'playing');
               // Unchanged states are repeated every five seconds only.
-              if (ev === last && ev !== 'timeupdate' && ++tick % 5) return;
+              if (ev === last && ev !== 'playing' && ++tick % 5) return;
               last = ev;
               send({type:'player', data:{event:ev, currentTime:v.currentTime, duration:v.duration}});
             } catch(e){}
@@ -177,10 +177,11 @@ data class PlayerUpdate(
     /** How long the web page that reports has been there, in ms; native players leave it out. */
     val age: Double? = null
 ) {
+    /** Null: only tells where the film is. Pages send that while it stands still, too. */
     val paused: Boolean?
         get() = when (event) {
             "pause", "ended", "complete" -> true
-            "play", "playing", "timeupdate", "seeked" -> false
+            "play", "playing" -> false
             else -> null
         }
     val ended: Boolean get() = event == "ended" || event == "complete"

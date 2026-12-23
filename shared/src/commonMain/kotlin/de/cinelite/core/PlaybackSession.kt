@@ -21,9 +21,11 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
     @Volatile var duration: Long = 0
         private set
     @Volatile var route: Route? = null
-        private set(r) { if (r?.url != field?.url) since = TimeSource.Monotonic.markNow(); field = r }
+        private set(r) { if (r?.url != field?.url) since = TimeSource.Monotonic.markNow(); field = r; event = RUNS }
     /** Last change of source or episode. A web page that was there before reports what was left, not what comes. */
     @Volatile private var since: TimeMark = TimeSource.Monotonic.markNow()
+    /** The last word on whether the film runs; it holds for all messages that only tell the position. */
+    @Volatile private var event = RUNS
     @Volatile private var lastWrite = 0L
     @Volatile private var segments: List<SkipSegment> = emptyList()
     /** Episode already counted as watched: its closing credits must not overwrite the resume entry again. */
@@ -145,17 +147,19 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
 
     suspend fun onEpisodeChanged() = loadSkipTimes()
 
-    /** Feeds a bridge payload; returns the parsed update (for HUD sync) or null if irrelevant. */
+    /** Feeds a bridge payload; returns the update, always with a state (for HUD sync), or null if irrelevant. */
     fun onBridgeMessage(payload: String): PlayerUpdate? {
         val u = PlayerEvents.parse(payload, target.media.id) ?: return null
         val old = if (u.age != null) u.age > since.elapsedNow().inWholeMilliseconds
             else left?.let { (at, pos) -> u.currentTime.toLong() in pos - 2..pos + 2 + (nowMillis() - at) / 1000 } == true
         if (old) return null
         left = null
+        val before = season to episode
         if (target.isEpisodic) {
             u.season?.let { season = it }
             u.episode?.let { episode = it }
         }
+        if (u.paused != null) event = u.event else if (before != season to episode) event = RUNS
         position = u.currentTime.toLong()
         if (u.duration > 0) duration = u.duration.toLong()
         if (position > 3) route?.source?.id?.takeIf { it != noted }?.let { noted = it; core.rememberSource(target.media.key, it, it == picked) }
@@ -165,7 +169,7 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
             lastWrite = now
             persist()
         }
-        return u
+        return u.copy(event = event)
     }
 
     private fun finish() {
@@ -191,5 +195,8 @@ class PlaybackSession(private val core: CineCore, initial: PlayTarget) {
         core.library.saveProgress(target.media, if (tv) season else null, if (tv) episode else null, pos, dur)
     }
 
-    companion object { const val WATCHED = 0.9 }
+    companion object {
+        const val WATCHED = 0.9
+        private const val RUNS = "playing"
+    }
 }

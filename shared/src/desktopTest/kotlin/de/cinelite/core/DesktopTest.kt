@@ -217,6 +217,26 @@ class SessionTest {
     }
 
     @Test
+    fun aPauseLastsUntilThePlayerSaysOtherwise() {
+        core.sources.put(SourceConfig("a", "a", SourceKind.EMBED, "https://a.example.org"))
+        val s = PlaybackSession(core, PlayTarget(show, 1, 1))
+        s.openNow()
+        fun say(event: String, sec: Int) = assertNotNull(s.onBridgeMessage("""{"type":"player","data":{"event":"$event","currentTime":$sec,"duration":1440}}"""))
+        fun store(episode: Int) = assertNotNull(s.onBridgeMessage("""{"type":"media","data":{"tv-1399":{"progress":{"watched":60,"duration":1440},"last_episode_watched":$episode}}}"""))
+        assertEquals(false, say("timeupdate", 59).paused, "nothing said yet")
+        assertEquals(true, say("pause", 60).paused)
+        assertEquals(true, store(1).paused, "the page repeats its store every second")
+        assertEquals(true, say("timeupdate", 70).paused, "a jump in the pause")
+        assertEquals(false, say("playing", 71).paused)
+        say("ended", 1440)
+        assertTrue(store(1).ended)
+        assertFalse(store(2).ended, "the page went on by itself")
+        say("ended", 1440)
+        s.jump(1, 3, 0); s.openNow()
+        assertEquals(false to false, say("timeupdate", 1).run { paused to ended })
+    }
+
+    @Test
     fun aPageFromBeforeTheChangeDoesNotReportForWhatComesAfterIt() = runBlocking {
         listOf("a", "b").forEach { core.sources.put(SourceConfig(it, it, SourceKind.EMBED, "https://$it.example.org")) }
         val s = PlaybackSession(core, PlayTarget(show, 1, 1))
